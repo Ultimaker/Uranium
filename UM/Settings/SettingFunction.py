@@ -64,7 +64,7 @@ class SettingFunction:
 
     def _safeCompile(self):
         try:
-            tree = ast.parse(self._code, "eval")
+            tree = ast.parse(self._code, mode = "eval")
 
             result = _SettingExpressionVisitor().visit(tree)
             self._used_keys = frozenset(result.keys)
@@ -106,8 +106,15 @@ class SettingFunction:
         if additional_variables is not None:
             local_variables |= additional_variables
 
-        globals_variables: Dict[str, Any] = {}
-        globals_variables.update(globals())
+        # Only expose what formulas are meant to use. In particular, don't expose the globals of this module, since
+        # these give access to everything that this module imports.
+        globals_variables: Dict[str, Any] = {
+            "__builtins__": _SettingExpressionVisitor._allowed_builtin_attributes,
+            "math": math,
+            "uuid": uuid,
+            "hashlib": hashlib,
+            "base64": base64
+        }
         globals_variables.update(self.__operators)
         # Override operators if there is any in the context
         if context is not None:
@@ -202,82 +209,77 @@ class _SettingExpressionVisitor(ast.NodeVisitor):
         self.values = set()  # type: Set[str]
         self.keys = set()  # type: Set[str]
 
+    # Only these node types may occur in an expression. Anything else (lambdas, list/dict/set comprehensions,
+    # f-strings, assignment expressions, starred expressions, slices, ...) is rejected. This is deliberately an
+    # allow-list: every additional language feature is a potential way to escape the sandbox.
+    _allowed_nodes = frozenset({
+        ast.Expression, ast.Constant, ast.Name, ast.Load, ast.Attribute, ast.Call, ast.keyword, ast.BinOp,
+        ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Subscript, ast.Tuple, ast.List, ast.Dict, ast.Set,
+        ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.LShift, ast.RShift, ast.BitOr,
+        ast.BitXor, ast.BitAnd, ast.UAdd, ast.USub, ast.Not, ast.Invert, ast.And, ast.Or, ast.Eq, ast.NotEq, ast.Lt,
+        ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.GeneratorExp, ast.comprehension, ast.Store
+    })
+
     def visit(self, node: ast.AST) -> _VisitResult:
+        if type(node) not in self._allowed_nodes:
+            raise IllegalMethodError("{0} is not allowed".format(type(node).__name__))
         super().visit(node)
         return _VisitResult(values = self.values, keys = self.keys)
 
     def visit_Name(self, node: ast.Name) -> None:  # [CodeStyle: ast.NodeVisitor requires this function name]
-        if node.id in self._blacklist:
+        if node.id in self._blacklist or node.id.startswith("_"):
             raise IllegalMethodError(node.id)
 
         if node.id not in self._knownNames and node.id not in dir(builtins):
             self.values.add(node.id)
             self.keys.add(node.id)
 
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        # This is mostly because there is no reason to use it at the moment. It might also be an attack vector.
-        raise IllegalMethodError("Dict Comprehension is not allowed")
-
-    def visit_ListComp(self, node):
-        # This is mostly because there is no reason to use it at the moment. It might also be an attack vector.
-        raise IllegalMethodError("List Comprehension is not allowed")
-
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr not in self._knownNames:
+        if node.attr not in self._knownNames or node.attr.startswith("_"):
             raise IllegalMethodError(node.attr)
         self.visit(node.value)  # Go a step deeper
+
+    def visit_keyword(self, node: ast.keyword) -> None:
+        if node.arg is None:  # Unpacking of a dictionary into keyword arguments.
+            raise IllegalMethodError("Keyword argument unpacking is not allowed")
+        if node.arg.startswith("_") or node.arg in self._blacklist:
+            raise IllegalMethodError(node.arg)
+        self.visit(node.value)
+
+    def visit_comprehension(self, node: ast.comprehension) -> None:
+        # Generator expressions are the only place where a name is bound: only plain loop variables are allowed.
+        targets = node.target.elts if isinstance(node.target, ast.Tuple) else [node.target]
+        if node.is_async or not all(isinstance(target, ast.Name) for target in targets):
+            raise IllegalMethodError("Only simple loop variables are allowed in generator expressions")
+        self.generic_visit(node)
 
     def generic_visit(self, node):
         for child_node in ast.iter_child_nodes(node):
             self.visit(child_node)
 
-    def visit_Slice(self, node):
-        """
-        Visitor function for slices.
-        We want to block all usage of slices, since it can be used to wiggle your way around the string filtering.
-        For example: "_0"[:1] + "_0"[:1] + "import__" will still result in the final string "__import__"
-        :param node:
-        :return:
-        """
-        raise IllegalMethodError("Slices are not allowed")
-
-    def visit_Str(self, node: ast.Str) -> None:
-        """This one is used before Python 3.8 to visit string types.
-
-        visit_Str will be marked as deprecated from Python 3.8 and onwards.
-        """
-        # The blacklisting is done just in case (All function calls should be whitelisted. The blacklist is to make
-        # extra sure that certain calls are *not* made!)
-        if node.s in self._blacklist:
-            raise IllegalMethodError(node.s)
-        if node.s.startswith("_"):
-            raise IllegalMethodError(node.s)
-
-        if node.s not in self._knownNames and node.s not in dir(builtins):  # type: ignore #AST uses getattr stuff, so ignore type of node.s.
-            self.keys.add(node.s)  # type: ignore
-
     def visit_Subscript(self, node: ast.Subscript):
-        if type(node.value) == ast.Str:
-            raise IllegalMethodError("Indexing on strings is not allowed")
-        if type(node.value) == getattr(ast, "Constant", None) and isinstance(getattr(node.value, "value", None), str):
+        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             raise IllegalMethodError("Indexing on strings is not allowed")
         for child_node in ast.iter_child_nodes(node):
             self.visit(child_node)
 
-    def visit_Constant(self, node) -> None:
-        """This one is used on Python 3.8+ to visit constant string, bool, int and float types."""
-        # The blacklisting is done just in case (All function calls should be whitelisted. The blacklist is to make
-        # extra sure that certain calls are *not* made!)
+    def visit_Constant(self, node: ast.Constant) -> None:
+        """Visit constant string, bool, int and float types."""
+        if isinstance(node.value, (bytes, complex)) or node.value is Ellipsis:
+            # Bytes can be decoded into arbitrary strings, which would circumvent the filtering of strings.
+            raise IllegalMethodError("Constants of type {0} are not allowed".format(type(node.value).__name__))
         if not isinstance(node.value, str):
-            # bool, int and float constants are allowed
+            # bool, int, float and None constants are allowed
             return
 
+        # The blacklisting is done just in case (All function calls should be whitelisted. The blacklist is to make
+        # extra sure that certain calls are *not* made!)
         if node.value in self._blacklist:
             raise IllegalMethodError(node.value)
-        if node.s.startswith("_"):
-            raise IllegalMethodError(node.s)
-        if node.value not in self._knownNames and node.value not in dir(builtins):  # type: ignore #AST uses getattr stuff, so ignore type of node.value.
-            self.keys.add(node.value)  # type: ignore
+        if node.value.startswith("_"):
+            raise IllegalMethodError(node.value)
+        if node.value not in self._knownNames and node.value not in dir(builtins):
+            self.keys.add(node.value)
 
     _knownNames = {
         "math",
@@ -384,6 +386,8 @@ class _SettingExpressionVisitor(ast.NodeVisitor):
         "min",
         "map"
     }  # type: Set[str]
+
+    _allowed_builtin_attributes = {name: getattr(builtins, name) for name in _allowed_builtins}
 
     _disallowed_builtins = set(dir(builtins)) - _allowed_builtins
     _blacklist |= _disallowed_builtins

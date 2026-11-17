@@ -16,7 +16,8 @@ setting_function_good_data = [
     "True",         # Boolean.
     "foo",          # Variable.
     "math.sqrt(4)", # Function call.
-    "foo * zoo"     # Two variables.
+    "foo * zoo",    # Two variables.
+    "all(x != 'a' for x in ('b', 'c'))"  # Generator expression.
 ]
 
 
@@ -43,7 +44,17 @@ setting_function_bad_data = [
     "'_'", # This string is not allowed
     "import sys",  # We don't allow importing
     "'a_a'[1]",  # Trying to circumvent the protection against underscores
-    "{x:x for x in [1,2,3,4]}"  # We don't allow dict comprehension
+    "{x:x for x in [1,2,3,4]}",  # We don't allow dict comprehension
+    "(lambda: 1)()",  # We don't allow lambdas
+    "[x for x in (1, 2)]",  # We don't allow list comprehension
+    "(x for x.y in (1, 2))",  # Loop variables must be plain names
+    "b'abc'.decode()",  # Bytes can be used to build forbidden strings.
+    "(y := 1)",  # We don't allow assignment expressions
+    "f'{foo}'",  # We don't allow f-strings
+    "x = 1",  # Statements are not expressions
+    "max(**{'a': 1})",  # Keyword argument unpacking
+    "math._x",  # Underscore attributes
+    "_foo",  # Underscore names
 ]
 
 
@@ -98,10 +109,16 @@ test_call_data = [
     { "code": "foo",          "result": 5 },
     { "code": "math.sqrt(4)", "result": 2 },
     { "code": "foo * zoo",    "result": 35 }, # 5 * 7
+    { "code": "all(x != 'a' for x in ('b', 'c'))", "result": True },
     { "code": "",             "result": None },
     { "code": "os.read(os.open(\"/etc/passwd\", os.O_RDONLY), 10)", "result": None },
     { "code": "exec(\"os.read(os.open(\\\"/etc/passwd\\\", os.O_RDONLY), 10)\")", "result": None },
-    { "code": "boo",          "result": 0 } # Variable doesn't exist.
+    { "code": "boo",          "result": 0 }, # Variable doesn't exist.
+    # Things that are imported in the module of SettingFunction must not leak into the formulas.
+    { "code": "CodeType",     "result": 0 },
+    { "code": "SettingFunction", "result": 0 },
+    { "code": "builtins",     "result": 0 },
+    { "code": "Logger",       "result": 0 },
 ]
 
 
