@@ -22,19 +22,142 @@ from UM.Settings.PropertyEvaluationContext import PropertyEvaluationContext
 if TYPE_CHECKING:
     from typing import FrozenSet
 
-
-
 import traceback
 
+
+# Only these node types may occur in an expression. Anything else (lambdas, list/dict/set comprehensions,
+# f-strings, assignment expressions, starred expressions, slices, ...) is rejected. This is deliberately an
+# allow-list: every additional language feature is a potential way to escape the sandbox.
+_allowed_nodes = frozenset({
+    ast.Expression, ast.Constant, ast.Name, ast.Load, ast.Attribute, ast.Call, ast.keyword, ast.BinOp,
+    ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Subscript, ast.Tuple, ast.List, ast.Dict, ast.Set,
+    ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.LShift, ast.RShift, ast.BitOr,
+    ast.BitXor, ast.BitAnd, ast.UAdd, ast.USub, ast.Not, ast.Invert, ast.And, ast.Or, ast.Eq, ast.NotEq, ast.Lt,
+    ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.GeneratorExp, ast.comprehension, ast.Store
+})
+
+# Modules that formulas can use by name (e.g. math.ceil(x))
+_allowed_modules = {
+    "math": math,
+    "uuid": uuid,
+    "hashlib": hashlib,
+    "base64": base64
+}  # type: Dict[str, Any]
+
+# Names of the Python built-ins that formulas can use.
+_allowed_builtins = frozenset({
+    "bool",
+    "True",
+    "False",
+    "None",
+    "float",
+    "int",
+    "str",
+    "sum",
+    "pow",
+    "abs",
+    "all",
+    "any",
+    "round",
+    "divmod",
+    "hash",
+    "len",
+    "max",
+    "min",
+    "map"
+})
+
+# The built-ins that are available to the code of a setting function, by name.
+_allowed_builtin_attributes = {name: getattr(builtins, name) for name in _allowed_builtins}
+
+# Names of all the Python built-ins that formulas can't use.
+_disallowed_builtins = frozenset(dir(builtins)) - _allowed_builtins
+
+# Names that formulas can use
+_known_names = {
+    *_allowed_modules,
+    "round",
+    "max",
+    "ceil",
+    "min",
+    "sqrt",
+    "log",
+    "tan",
+    "cos",
+    "sin",
+    "atan",
+    "acos",
+    "asin",
+    "pi",
+    "floor",
+    "sum",
+    "len",
+    "uuid3",
+    "NAMESPACE_DNS",
+    "decode",
+    "encode",
+    "b64encode",
+    "digest",
+    "md5",
+    "radians",
+    "degrees",
+    "lower",
+    "upper",
+    "startswith",
+    "endswith",
+    "capitalize",
+    "index",
+}  # type: Set[str]
+
+# Names and strings that formulas can never use, even if they would otherwise be accepted.
+_blacklist = frozenset({
+    "sys",
+    "os",
+    "delattr",
+    "getattr",
+    "dir",
+    "open",
+    "write",
+    "compile",
+    "import",
+    "__import__",
+    "__self__",
+    "_",  # Because you can use this guy to create a number of the other blacklisted strings
+    "__",
+    ".",
+    "_._",   # Just in case (I also don't see a reason for someone to use a string named like that...)
+    "__enter__",
+    "__builtins__",
+    "eval",
+    "exec",
+    "execfile",
+    "file",
+    "subprocess",
+    "globals",
+    "__class__",
+    "__globals__",
+    "hasattr",
+    "raw_input",
+    "input",
+    "reload",
+    "setattr",
+    "vars",
+    "locals",
+    "system",
+    "literal_eval",
+    "ast.literal_eval",
+    "ast",
+    "lambda",
+    "__getattribute__",
+    "__setattr__",
+    "find_module",
+    "__pycache__",
+    "__file__"
+}) | _disallowed_builtins
 
 
 class IllegalMethodError(Exception):
     pass
-
-
-def _debug_value(value: Any) -> Any:
-    Logger.log("d", "Setting Function: %s", value)
-    return value
 
 
 class SettingFunction:
@@ -106,19 +229,12 @@ class SettingFunction:
         if additional_variables is not None:
             local_variables |= additional_variables
 
-        # Only expose what formulas are meant to use. In particular, don't expose the globals of this module, since
-        # these give access to everything that this module imports.
-        globals_variables: Dict[str, Any] = {
-            "__builtins__": _SettingExpressionVisitor._allowed_builtin_attributes,
-            "math": math,
-            "uuid": uuid,
-            "hashlib": hashlib,
-            "base64": base64
-        }
-        globals_variables.update(self.__operators)
-        # Override operators if there is any in the context
+        globals_variables = self.__eval_globals
+        # Override operators if there is any in the context. Copy so the shared globals stay untouched.
         if context is not None:
-            globals_variables.update(context.context.get("override_operators", {}))
+            override_operators = context.context.get("override_operators")
+            if override_operators:
+                globals_variables = {**globals_variables, **override_operators}
 
         try:
             if self._compiled:
@@ -185,12 +301,15 @@ class SettingFunction:
         :param operator: A callable that implements the actual logic to execute.
         """
 
-        cls.__operators[name] = operator
-        _SettingExpressionVisitor._knownNames.add(name)
+        cls.__eval_globals[name] = operator
+        _known_names.add(name)
 
-    __operators = {
-        "debug": _debug_value
-    }
+    # The globals that formulas are evaluated with. Only what formulas are meant to use is exposed. In particular, the
+    # globals of this module are not, since these give access to everything that this module imports.
+    __eval_globals = {
+        "__builtins__": _allowed_builtin_attributes,
+        **_allowed_modules
+    }  # type: Dict[str, Any]
 
 
 _VisitResult = NamedTuple("_VisitResult", [("values", Set[str]), ("keys", Set[str])])
@@ -209,40 +328,29 @@ class _SettingExpressionVisitor(ast.NodeVisitor):
         self.values = set()  # type: Set[str]
         self.keys = set()  # type: Set[str]
 
-    # Only these node types may occur in an expression. Anything else (lambdas, list/dict/set comprehensions,
-    # f-strings, assignment expressions, starred expressions, slices, ...) is rejected. This is deliberately an
-    # allow-list: every additional language feature is a potential way to escape the sandbox.
-    _allowed_nodes = frozenset({
-        ast.Expression, ast.Constant, ast.Name, ast.Load, ast.Attribute, ast.Call, ast.keyword, ast.BinOp,
-        ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Subscript, ast.Tuple, ast.List, ast.Dict, ast.Set,
-        ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.LShift, ast.RShift, ast.BitOr,
-        ast.BitXor, ast.BitAnd, ast.UAdd, ast.USub, ast.Not, ast.Invert, ast.And, ast.Or, ast.Eq, ast.NotEq, ast.Lt,
-        ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.GeneratorExp, ast.comprehension, ast.Store
-    })
-
     def visit(self, node: ast.AST) -> _VisitResult:
-        if type(node) not in self._allowed_nodes:
+        if type(node) not in _allowed_nodes:
             raise IllegalMethodError("{0} is not allowed".format(type(node).__name__))
         super().visit(node)
         return _VisitResult(values = self.values, keys = self.keys)
 
     def visit_Name(self, node: ast.Name) -> None:  # [CodeStyle: ast.NodeVisitor requires this function name]
-        if node.id in self._blacklist or node.id.startswith("_"):
+        if node.id in _blacklist or node.id.startswith("_"):
             raise IllegalMethodError(node.id)
 
-        if node.id not in self._knownNames and node.id not in dir(builtins):
+        if node.id not in _known_names and node.id not in dir(builtins):
             self.values.add(node.id)
             self.keys.add(node.id)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr not in self._knownNames or node.attr.startswith("_"):
+        if node.attr not in _known_names or node.attr.startswith("_"):
             raise IllegalMethodError(node.attr)
         self.visit(node.value)  # Go a step deeper
 
     def visit_keyword(self, node: ast.keyword) -> None:
         if node.arg is None:  # Unpacking of a dictionary into keyword arguments.
             raise IllegalMethodError("Keyword argument unpacking is not allowed")
-        if node.arg.startswith("_") or node.arg in self._blacklist:
+        if node.arg.startswith("_") or node.arg in _blacklist:
             raise IllegalMethodError(node.arg)
         self.visit(node.value)
 
@@ -274,120 +382,9 @@ class _SettingExpressionVisitor(ast.NodeVisitor):
 
         # The blacklisting is done just in case (All function calls should be whitelisted. The blacklist is to make
         # extra sure that certain calls are *not* made!)
-        if node.value in self._blacklist:
+        if node.value in _blacklist:
             raise IllegalMethodError(node.value)
         if node.value.startswith("_"):
             raise IllegalMethodError(node.value)
-        if node.value not in self._knownNames and node.value not in dir(builtins):
+        if node.value not in _known_names and node.value not in dir(builtins):
             self.keys.add(node.value)
-
-    _knownNames = {
-        "math",
-        "round",
-        "max",
-        "ceil",
-        "min",
-        "sqrt",
-        "log",
-        "tan",
-        "cos",
-        "sin",
-        "atan",
-        "acos",
-        "asin",
-        "pi",
-        "floor",
-        "debug",
-        "sum",
-        "len",
-        "uuid",
-        "hashlib",
-        "base64",
-        "uuid3",
-        "NAMESPACE_DNS",
-        "decode",
-        "encode",
-        "b64encode",
-        "digest",
-        "md5",
-        "radians",
-        "degrees",
-        "lower",
-        "upper",
-        "startswith",
-        "endswith",
-        "capitalize",
-        "index",
-    }  # type: Set[str]
-
-    _blacklist = {
-        "sys",
-        "os",
-        "delattr",
-        "getattr",
-        "dir",
-        "open",
-        "write",
-        "compile",
-        "import",
-        "__import__",
-        "__self__",
-        "_",  # Because you can use this guy to create a number of the other blacklisted strings
-        "__",
-        ".",
-        "_._",   # Just in case (I also don't see a reason for someone to use a string named like that...)
-        "__enter__",
-        "__builtins__",
-        "eval",
-        "exec",
-        "execfile",
-        "file",
-        "subprocess",
-        "globals",
-        "__class__",
-        "__globals__",
-        "hasattr",
-        "raw_input",
-        "input",
-        "reload",
-        "setattr",
-        "vars",
-        "locals",
-        "system",
-        "literal_eval",
-        "ast.literal_eval",
-        "ast",
-        "lambda",
-        "__getattribute__",
-        "__setattr__",
-        "find_module",
-        "__pycache__",
-        "__file__"
-    }  # type: Set[str]
-
-    _allowed_builtins = {
-        "bool",
-        "True",
-        "False",
-        "None",
-        "float",
-        "int",
-        "str",
-        "sum",
-        "pow",
-        "abs",
-        "all",
-        "any",
-        "round",
-        "divmod",
-        "hash",
-        "len",
-        "max",
-        "min",
-        "map"
-    }  # type: Set[str]
-
-    _allowed_builtin_attributes = {name: getattr(builtins, name) for name in _allowed_builtins}
-
-    _disallowed_builtins = set(dir(builtins)) - _allowed_builtins
-    _blacklist |= _disallowed_builtins
