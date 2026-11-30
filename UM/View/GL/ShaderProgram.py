@@ -193,7 +193,7 @@ class ShaderProgram:
         if self._bound:
             self._setUniformValueDirect(uniform, value)
 
-    def setUniformValueArray(self, name: str, value: Union[List[List[int]]], **kwargs: Any) -> None:
+    def setUniformValueArray(self, name: str, value: Union[List[List[int]], List[List[float]]], **kwargs: Any) -> None:
         """Set a named uniform variable.
 
         Unless otherwise specified as argument, the specified value will be cached so that
@@ -417,9 +417,12 @@ class ShaderProgram:
         else:
             cast(QOpenGLShaderProgram, self._shader_program).setUniformValue(uniform, cast(Union[float, int], value))
 
-    def _setUniformValueArrayDirect(self, uniform: int, value: Union[List[List[int]]]) -> None:
+    def _setUniformValueArrayDirect(self, uniform: int, value: Union[List[List[int]], List[List[float]]]) -> None:
         if type(value) is list and type(cast(List[List[int]], value)[0]) is list and len(cast(List[List[int]], value)[0]) == 3:
             value = [QVector3D(vector[0], vector[1], vector[2]) for vector in value]
+            cast(QOpenGLShaderProgram, self._shader_program).setUniformValueArray(uniform, value)
+        elif type(value) is list and type(cast(List[List[float]], value)[0]) is list and len(cast(List[List[float]], value)[0]) == 4:
+            value = [QVector4D(vector[0], vector[1], vector[2], vector[3]) for vector in value]
             cast(QOpenGLShaderProgram, self._shader_program).setUniformValueArray(uniform, value)
         else:
             cast(QOpenGLShaderProgram, self._shader_program).setUniformValueArray(uniform, cast(Union[float, int], value))
