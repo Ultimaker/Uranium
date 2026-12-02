@@ -4,6 +4,7 @@
 import numpy
 from typing import Optional
 
+from PyQt6 import sip
 from PyQt6.QtOpenGL import QOpenGLBuffer
 
 from UM.Logger import Logger
@@ -52,7 +53,7 @@ class BufferTexture:
         self._buffer.create()
         self._buffer.bind()
         data = numpy.ascontiguousarray(data)
-        self._buffer.allocate(data.tobytes(), data.nbytes)
+        self._buffer.allocate(sip.voidptr(data), data.nbytes)  # Uploaded directly from the memory of the array, without a copy
         self._buffer.release()
         self._texture_id = int(self._gl.glGenTextures(1))
         self._gl.glBindTexture(self.GL_TEXTURE_BUFFER, self._texture_id)
