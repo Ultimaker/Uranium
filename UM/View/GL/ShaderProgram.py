@@ -59,7 +59,7 @@ class ShaderProgram:
 
         :note The shaders can include other files, with the `#include "file_name"` directive alone on a line: it is replaced
         by the content of the file, that is searched relatively to the directory of the shader program file. The included
-        files can also include other files.
+        files cannot include other files.
 
         :param file_name: The shader file to load.
         :param version: can be used for a special version of the shader. it will be appended
@@ -131,13 +131,11 @@ class ShaderProgram:
             for key, value in parser["attributes"].items():
                 self.addAttributeBinding(key, value)
 
-    def _resolveIncludes(self, code: str, including_file_name: str, depth: int = 0) -> str:
+    def _resolveIncludes(self, code: str, including_file_name: str) -> str:
         """Replace the `#include "file_name"` directives by the content of the files."""
 
         if "#include" not in code:
             return code
-        if depth > 8:
-            raise InvalidShaderProgramError(f"Too many nested includes in '{including_file_name}'.")
 
         directory = os.path.dirname(including_file_name)
         lines = []
@@ -152,7 +150,7 @@ class ShaderProgram:
                     included_code = included_file.read()
             except (EnvironmentError, UnicodeDecodeError) as e:
                 raise InvalidShaderProgramError(f"Could not include '{included_file_name}' from '{including_file_name}': {e}")
-            lines.append(self._resolveIncludes(included_code, included_file_name, depth + 1))
+            lines.append(included_code)
         return "\n".join(lines)
 
     def setVertexShader(self, shader: str) -> bool:

@@ -2,12 +2,10 @@
 # Uranium is released under the terms of the LGPLv3 or higher.
 
 import numpy
-from typing import Optional
 
 from PyQt6 import sip
 from PyQt6.QtOpenGL import QOpenGLBuffer
 
-from UM.Logger import Logger
 from UM.View.GL.OpenGL import OpenGL
 
 
@@ -48,7 +46,6 @@ class BufferTexture:
         :param internal_format: One of the :py:class:`BufferTexture.Format`.
         """
         self._gl = OpenGL.getInstance().getBindingsObject()
-        self._texel_count = 0
         self._buffer = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
         self._buffer.create()
         self._buffer.bind()
@@ -63,9 +60,6 @@ class BufferTexture:
 
     def getSizeInBytes(self) -> int:
         return self._size_in_bytes
-
-    def getTextureId(self) -> int:
-        return self._texture_id
 
     def bind(self, texture_unit: int) -> None:
         """Bind the texture to a certain texture unit.
