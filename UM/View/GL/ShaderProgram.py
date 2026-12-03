@@ -3,6 +3,8 @@
 
 import ast
 import configparser
+import os
+import re
 from typing import Any, cast, Dict, List, Union, Optional
 
 from PyQt6.QtGui import QVector2D, QVector3D, QVector4D, QMatrix4x4, QColor
@@ -29,6 +31,8 @@ class ShaderProgram:
     for the different shader program stages, in addition to defaults that should
     be used for uniform values and uniform and attribute bindings.
     """
+    _include_regex = re.compile(r'^\s*#include\s+"([^"]+)"\s*$')
+
     def __init__(self) -> None:
         self._bindings: Dict[str, str] = {}
         self._attribute_bindings: Dict[str, str] = {}
@@ -52,6 +56,10 @@ class ShaderProgram:
         :note When writing shader program files, please note that configparser expects
         indented lines for multiline values. Since the shaders are provided as a single
         multiline string, make sure to indent them properly.
+
+        :note The shaders can include other files, with the `#include "file_name"` directive alone on a line: it is replaced
+        by the content of the file, that is searched relatively to the directory of the shader program file. The included
+        files cannot include other files.
 
         :param file_name: The shader file to load.
         :param version: can be used for a special version of the shader. it will be appended
@@ -83,13 +91,13 @@ class ShaderProgram:
         if vertex_key not in parser["shaders"] or fragment_key not in parser["shaders"]:
             raise InvalidShaderProgramError("{0} is missing a shader [{1}, {2}]".format(file_name, vertex_key, fragment_key))
 
-        vertex_code = parser["shaders"][vertex_key]
+        vertex_code = self._resolveIncludes(parser["shaders"][vertex_key], file_name)
         if self._debug_shader:
             vertex_code_str = "\n".join(["%4i %s" % (i, s) for i, s in enumerate(vertex_code.split("\n"))])
             Logger.log("d", "Vertex shader")
             Logger.log("d", vertex_code_str)
 
-        fragment_code = parser["shaders"][fragment_key]
+        fragment_code = self._resolveIncludes(parser["shaders"][fragment_key], file_name)
         if self._debug_shader:
             fragment_code_str = "\n".join(["%4i %s" % (i, s) for i, s in enumerate(fragment_code.split("\n"))])
             Logger.log("d", "Fragment shader")
@@ -101,7 +109,7 @@ class ShaderProgram:
             raise InvalidShaderProgramError(f"Could not set fragment shader from '{file_name}'.")
         # Geometry shader is optional and only since version OpenGL 3.2 or with extension ARB_geometry_shader4
         if geometry_key in parser["shaders"]:
-            code = parser["shaders"][geometry_key]
+            code = self._resolveIncludes(parser["shaders"][geometry_key], file_name)
             if self._debug_shader:
                 code_str = "\n".join(["%4i %s" % (i, s) for i, s in enumerate(code.split("\n"))])
                 Logger.log("d", "Loading geometry shader... \n")
@@ -122,6 +130,28 @@ class ShaderProgram:
         if "attributes" in parser:
             for key, value in parser["attributes"].items():
                 self.addAttributeBinding(key, value)
+
+    def _resolveIncludes(self, code: str, including_file_name: str) -> str:
+        """Replace the `#include "file_name"` directives by the content of the files."""
+
+        if "#include" not in code:
+            return code
+
+        directory = os.path.dirname(including_file_name)
+        lines = []
+        for line in code.split("\n"):
+            match = self._include_regex.match(line)
+            if match is None:
+                lines.append(line)
+                continue
+            included_file_name = os.path.join(directory, match.group(1))
+            try:
+                with open(included_file_name, encoding = "UTF-8") as included_file:
+                    included_code = included_file.read()
+            except (EnvironmentError, UnicodeDecodeError) as e:
+                raise InvalidShaderProgramError(f"Could not include '{included_file_name}' from '{including_file_name}': {e}")
+            lines.append(included_code)
+        return "\n".join(lines)
 
     def setVertexShader(self, shader: str) -> bool:
         """Set the vertex shader to use.
@@ -193,7 +223,7 @@ class ShaderProgram:
         if self._bound:
             self._setUniformValueDirect(uniform, value)
 
-    def setUniformValueArray(self, name: str, value: Union[List[List[int]]], **kwargs: Any) -> None:
+    def setUniformValueArray(self, name: str, value: Union[List[List[int]], List[List[float]]], **kwargs: Any) -> None:
         """Set a named uniform variable.
 
         Unless otherwise specified as argument, the specified value will be cached so that
@@ -417,9 +447,12 @@ class ShaderProgram:
         else:
             cast(QOpenGLShaderProgram, self._shader_program).setUniformValue(uniform, cast(Union[float, int], value))
 
-    def _setUniformValueArrayDirect(self, uniform: int, value: Union[List[List[int]]]) -> None:
+    def _setUniformValueArrayDirect(self, uniform: int, value: Union[List[List[int]], List[List[float]]]) -> None:
         if type(value) is list and type(cast(List[List[int]], value)[0]) is list and len(cast(List[List[int]], value)[0]) == 3:
             value = [QVector3D(vector[0], vector[1], vector[2]) for vector in value]
+            cast(QOpenGLShaderProgram, self._shader_program).setUniformValueArray(uniform, value)
+        elif type(value) is list and type(cast(List[List[float]], value)[0]) is list and len(cast(List[List[float]], value)[0]) == 4:
+            value = [QVector4D(vector[0], vector[1], vector[2], vector[3]) for vector in value]
             cast(QOpenGLShaderProgram, self._shader_program).setUniformValueArray(uniform, value)
         else:
             cast(QOpenGLShaderProgram, self._shader_program).setUniformValueArray(uniform, cast(Union[float, int], value))
