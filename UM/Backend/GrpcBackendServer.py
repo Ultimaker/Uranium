@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from concurrent import futures
+import os
 from queue import Empty, Full, Queue
 import threading
 from typing import Callable, Iterator, Optional, TYPE_CHECKING
@@ -16,6 +17,62 @@ from UM.Logger import Logger
 if TYPE_CHECKING:
     from google.protobuf.message import Message as ProtoMessage
     from grpc.framework.interfaces.base.base import Servicer as GrpcServicer
+
+
+# Environment variables that allow to fine-tune the gRPC transport without rebuilding anything, in order to compare the performance of different settings.
+# They are all optional, when one is not defined the default value is used. The engine inherits the environment of Cura, so the same variables apply on both sides
+# of the communication. Keep this list in sync with CuraEngine/src/communication/grpc/GrpcEnvironment.cpp, and see the README.md of the Cura protocol for the documentation.
+_MAX_MESSAGE_SIZE_VARIABLE = "CURA_GRPC_MAX_MESSAGE_SIZE"
+_MAX_WORKERS_VARIABLE = "CURA_GRPC_SERVER_MAX_WORKERS"
+_CHANNEL_ARGUMENT_VARIABLES = {
+    "CURA_GRPC_HTTP2_LOOKAHEAD_BYTES": "grpc.http2.lookahead_bytes",
+    "CURA_GRPC_HTTP2_BDP_PROBE": "grpc.http2.bdp_probe",
+    "CURA_GRPC_HTTP2_WRITE_BUFFER_SIZE": "grpc.http2.write_buffer_size",
+    "CURA_GRPC_HTTP2_MAX_FRAME_SIZE": "grpc.http2.max_frame_size",
+    "CURA_GRPC_TCP_READ_CHUNK_SIZE": "grpc.experimental.tcp_read_chunk_size",
+    "CURA_GRPC_TCP_MIN_READ_CHUNK_SIZE": "grpc.experimental.tcp_min_read_chunk_size",
+    "CURA_GRPC_TCP_MAX_READ_CHUNK_SIZE": "grpc.experimental.tcp_max_read_chunk_size",
+    "CURA_GRPC_TCP_RECEIVE_BUFFER_SIZE": "grpc.tcp_receive_buffer_size",
+    "CURA_GRPC_MINIMAL_STACK": "grpc.minimal_stack",
+    "CURA_GRPC_SO_REUSEPORT": "grpc.so_reuseport",  # Only relevant for the server
+}
+
+
+def _getIntegerFromEnvironment(name: str) -> Optional[int]:
+    """Read a non-negative integer from an environment variable, returns None if it is not defined or not valid."""
+    text = os.environ.get(name, "").strip()
+    if not text:
+        return None
+
+    try:
+        value = int(text)
+    except ValueError:
+        value = -1
+    if value < 0:
+        Logger.warning(f"Ignoring the environment variable {name}, '{text}' is not a valid non-negative integer")
+        return None
+
+    Logger.info(f"Using {name} = {value}")
+    return value
+
+
+def _getServerOptions() -> list[tuple[str, int]]:
+    """The options of the gRPC server: the default ones, which can be overridden using the environment variables."""
+    max_message_size = _getIntegerFromEnvironment(_MAX_MESSAGE_SIZE_VARIABLE)
+    if max_message_size is None:
+        max_message_size = 500 * 1024 * 1024
+
+    options = [
+        ("grpc.max_send_message_length", max_message_size),
+        ("grpc.max_receive_message_length", max_message_size),
+    ]
+
+    for variable, argument in _CHANNEL_ARGUMENT_VARIABLES.items():
+        value = _getIntegerFromEnvironment(variable)
+        if value is not None:
+            options.append((argument, value))
+
+    return options
 
 
 class GrpcBackendServer:
@@ -49,16 +106,11 @@ class GrpcBackendServer:
         if self._server is not None:
             return self._port
 
-        max_message_size = 500 * 1024 * 1024
+        options = _getServerOptions()
+        max_workers = _getIntegerFromEnvironment(_MAX_WORKERS_VARIABLE) or 4
         self._port = first_port
         while self._port < 65535:
-            server = grpc.server(
-                futures.ThreadPoolExecutor(max_workers=4),
-                options=(
-                    ("grpc.max_send_message_length", max_message_size),
-                    ("grpc.max_receive_message_length", max_message_size),
-                ),
-            )
+            server = grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers), options=options)
 
             add_servicer(servicer, server)
 
