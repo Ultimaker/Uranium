@@ -30,12 +30,6 @@ class BufferTexture:
         R32UI = "GL_R32UI"  # usamplerBuffer, unsigned integer
         RGBA8UI = "GL_RGBA8UI"  # usamplerBuffer, uvec4 of 4 bytes
 
-    @staticmethod
-    def getMaxTexelCount() -> int:
-        """The maximum number of texels of a buffer texture on this machine. An OpenGL context has to be current."""
-        gl = OpenGL.getInstance().getBindingsObject()
-        return int(gl.glGetIntegerv(gl.GL_MAX_TEXTURE_BUFFER_SIZE))
-
     def __init__(self, data: numpy.ndarray, internal_format: "BufferTexture.Format") -> None:
         """Create the buffer texture and upload the data. An OpenGL context has to be current.
 
@@ -48,13 +42,19 @@ class BufferTexture:
         self._buffer.create()
         self._buffer.bind()
         data = numpy.ascontiguousarray(data)
-        self._buffer.allocate(sip.voidptr(data), data.nbytes)  # Uploaded directly from the memory of the array, without a copy
+        self._buffer.allocate(sip.voidptr(data), data.nbytes)  # Copy the np.array data directly to the texture buffer
         self._buffer.release()
         self._texture_id = int(self._gl.glGenTextures(1))
         self._gl.glBindTexture(self._gl.GL_TEXTURE_BUFFER, self._texture_id)
         self._gl.glTexBuffer(self._gl.GL_TEXTURE_BUFFER, getattr(self._gl, internal_format.value), self._buffer.bufferId())
         self._gl.glBindTexture(self._gl.GL_TEXTURE_BUFFER, 0)
         self._size_in_bytes = data.nbytes
+
+    @staticmethod
+    def getMaxTexelCount() -> int:
+        """The maximum number of texels of a buffer texture on this machine. An OpenGL context has to be current."""
+        gl = OpenGL.getInstance().getBindingsObject()
+        return int(gl.glGetIntegerv(gl.GL_MAX_TEXTURE_BUFFER_SIZE))
 
     def getSizeInBytes(self) -> int:
         return self._size_in_bytes

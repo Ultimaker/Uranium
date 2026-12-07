@@ -31,7 +31,7 @@ class ShaderProgram:
     for the different shader program stages, in addition to defaults that should
     be used for uniform values and uniform and attribute bindings.
     """
-    _include_regex = re.compile(r'^\s*#include\s+"([^"]+)"\s*$')
+    _include_regex = re.compile(r'#include[ \t]+"([^"]+)"[ \t\r]*$', re.MULTILINE)
 
     def __init__(self) -> None:
         self._bindings: Dict[str, str] = {}
@@ -131,27 +131,25 @@ class ShaderProgram:
             for key, value in parser["attributes"].items():
                 self.addAttributeBinding(key, value)
 
-    def _resolveIncludes(self, code: str, including_file_name: str) -> str:
+    def _resolveIncludes(self, shader_code: str, including_file_name: str) -> str:
         """Replace the `#include "file_name"` directives by the content of the files."""
 
-        if "#include" not in code:
-            return code
-
         directory = os.path.dirname(including_file_name)
-        lines = []
-        for line in code.split("\n"):
-            match = self._include_regex.match(line)
-            if match is None:
-                lines.append(line)
-                continue
+
+        def replace(match: re.Match) -> str:
+            line_start = shader_code.rfind("\n", 0, match.start()) + 1
+            if shader_code[line_start:match.start()].strip():
+                return match.group(0)  # The directive is not alone on its line, for example it is in a comment
+
             included_file_name = os.path.join(directory, match.group(1))
+
             try:
                 with open(included_file_name, encoding = "UTF-8") as included_file:
-                    included_code = included_file.read()
+                    return included_file.read()
             except (EnvironmentError, UnicodeDecodeError) as e:
                 raise InvalidShaderProgramError(f"Could not include '{included_file_name}' from '{including_file_name}': {e}")
-            lines.append(included_code)
-        return "\n".join(lines)
+
+        return self._include_regex.sub(replace, shader_code)
 
     def setVertexShader(self, shader: str) -> bool:
         """Set the vertex shader to use.
