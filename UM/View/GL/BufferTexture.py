@@ -48,16 +48,12 @@ class BufferTexture:
         self._gl.glBindTexture(self._gl.GL_TEXTURE_BUFFER, self._texture_id)
         self._gl.glTexBuffer(self._gl.GL_TEXTURE_BUFFER, getattr(self._gl, internal_format.value), self._buffer.bufferId())
         self._gl.glBindTexture(self._gl.GL_TEXTURE_BUFFER, 0)
-        self._size_in_bytes = data.nbytes
 
     @staticmethod
     def getMaxTexelCount() -> int:
         """The maximum number of texels of a buffer texture on this machine. An OpenGL context has to be current."""
         gl = OpenGL.getInstance().getBindingsObject()
         return int(gl.glGetIntegerv(gl.GL_MAX_TEXTURE_BUFFER_SIZE))
-
-    def getSizeInBytes(self) -> int:
-        return self._size_in_bytes
 
     def bind(self, texture_unit: int) -> None:
         """Bind the texture to a certain texture unit.
