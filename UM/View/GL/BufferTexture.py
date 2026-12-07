@@ -2,6 +2,7 @@
 # Uranium is released under the terms of the LGPLv3 or higher.
 
 import numpy
+from enum import Enum
 
 from PyQt6 import sip
 from PyQt6.QtOpenGL import QOpenGLBuffer
@@ -20,25 +21,22 @@ class BufferTexture:
     Buffer textures are part of OpenGL 3.1 and later.
     """
 
-    class Format:
-        """The internal formats, with the GLSL sampler to use."""
-        R32F = 0x822E  # samplerBuffer, float
-        RGBA32F = 0x8814  # samplerBuffer, vec4
-        RGB32F = 0x8815  # samplerBuffer, vec3. OpenGL 4.0 and later
-        RGBA16F = 0x881A  # samplerBuffer, vec4 of half floats
-        R32UI = 0x8236  # usamplerBuffer, unsigned integer
-        RGBA8UI = 0x8D7C  # usamplerBuffer, uvec4 of 4 bytes
-
-    GL_TEXTURE_BUFFER = 0x8C2A
-    GL_MAX_TEXTURE_BUFFER_SIZE = 0x8C2B
-    GL_TEXTURE0 = 0x84C0
+    class Format(Enum):
+        """The internal formats, as the name of their OpenGL constant, with the GLSL sampler to use."""
+        R32F = "GL_R32F"  # samplerBuffer, float
+        RGBA32F = "GL_RGBA32F"  # samplerBuffer, vec4
+        RGB32F = "GL_RGB32F"  # samplerBuffer, vec3. OpenGL 4.0 and later
+        RGBA16F = "GL_RGBA16F"  # samplerBuffer, vec4 of half floats
+        R32UI = "GL_R32UI"  # usamplerBuffer, unsigned integer
+        RGBA8UI = "GL_RGBA8UI"  # usamplerBuffer, uvec4 of 4 bytes
 
     @staticmethod
     def getMaxTexelCount() -> int:
         """The maximum number of texels of a buffer texture on this machine. An OpenGL context has to be current."""
-        return int(OpenGL.getInstance().getBindingsObject().glGetIntegerv(BufferTexture.GL_MAX_TEXTURE_BUFFER_SIZE))
+        gl = OpenGL.getInstance().getBindingsObject()
+        return int(gl.glGetIntegerv(gl.GL_MAX_TEXTURE_BUFFER_SIZE))
 
-    def __init__(self, data: numpy.ndarray, internal_format: int) -> None:
+    def __init__(self, data: numpy.ndarray, internal_format: "BufferTexture.Format") -> None:
         """Create the buffer texture and upload the data. An OpenGL context has to be current.
 
         :param data: The texels, as a numpy array: the type has to match the internal format (for example float32 for the RGB32F
@@ -53,9 +51,9 @@ class BufferTexture:
         self._buffer.allocate(sip.voidptr(data), data.nbytes)  # Uploaded directly from the memory of the array, without a copy
         self._buffer.release()
         self._texture_id = int(self._gl.glGenTextures(1))
-        self._gl.glBindTexture(self.GL_TEXTURE_BUFFER, self._texture_id)
-        self._gl.glTexBuffer(self.GL_TEXTURE_BUFFER, internal_format, self._buffer.bufferId())
-        self._gl.glBindTexture(self.GL_TEXTURE_BUFFER, 0)
+        self._gl.glBindTexture(self._gl.GL_TEXTURE_BUFFER, self._texture_id)
+        self._gl.glTexBuffer(self._gl.GL_TEXTURE_BUFFER, getattr(self._gl, internal_format.value), self._buffer.bufferId())
+        self._gl.glBindTexture(self._gl.GL_TEXTURE_BUFFER, 0)
         self._size_in_bytes = data.nbytes
 
     def getSizeInBytes(self) -> int:
@@ -66,16 +64,16 @@ class BufferTexture:
 
         :param texture_unit: The texture unit to bind to.
         """
-        self._gl.glActiveTexture(self.GL_TEXTURE0 + texture_unit)
-        self._gl.glBindTexture(self.GL_TEXTURE_BUFFER, self._texture_id)
+        self._gl.glActiveTexture(self._gl.GL_TEXTURE0 + texture_unit)
+        self._gl.glBindTexture(self._gl.GL_TEXTURE_BUFFER, self._texture_id)
 
     def release(self, texture_unit: int) -> None:
         """Release the texture from a certain texture unit.
 
         :param texture_unit: The texture unit to release from.
         """
-        self._gl.glActiveTexture(self.GL_TEXTURE0 + texture_unit)
-        self._gl.glBindTexture(self.GL_TEXTURE_BUFFER, 0)
+        self._gl.glActiveTexture(self._gl.GL_TEXTURE0 + texture_unit)
+        self._gl.glBindTexture(self._gl.GL_TEXTURE_BUFFER, 0)
 
     def destroy(self) -> None:
         """Free the GPU memory. An OpenGL context has to be current."""
