@@ -201,7 +201,7 @@ class MeshData:
         return self._colors is not None
 
     def getColors(self) -> numpy.ndarray:
-        return self._colors and len(self._colors) > 0
+        return self._colors
 
     def hasUVCoordinates(self) -> bool:
         return self._uvs is not None and len(self._uvs) > 0
