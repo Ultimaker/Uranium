@@ -31,7 +31,7 @@ class ShaderProgram:
     for the different shader program stages, in addition to defaults that should
     be used for uniform values and uniform and attribute bindings.
     """
-    _include_regex = re.compile(r'#include[ \t]+"([^"]+)"[ \t\r]*$', re.MULTILINE)
+    __include_regex = re.compile(r'#include[ \t]+"([^"]+)"[ \t\r]*$', re.MULTILINE)
 
     def __init__(self) -> None:
         self._bindings: Dict[str, str] = {}
@@ -149,7 +149,7 @@ class ShaderProgram:
             except (EnvironmentError, UnicodeDecodeError) as e:
                 raise InvalidShaderProgramError(f"Could not include '{included_file_name}' from '{including_file_name}': {e}")
 
-        return self._include_regex.sub(replace, shader_code)
+        return self.__include_regex.sub(replace, shader_code)
 
     def setVertexShader(self, shader: str) -> bool:
         """Set the vertex shader to use.

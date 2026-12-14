@@ -30,10 +30,10 @@ class BufferTexture:
         R32UI = "GL_R32UI"  # usamplerBuffer, unsigned integer
         RGBA8UI = "GL_RGBA8UI"  # usamplerBuffer, uvec4 of 4 bytes
 
-    def __init__(self, data: numpy.ndarray, internal_format: "BufferTexture.Format") -> None:
-        """Create the buffer texture and upload the data. An OpenGL context has to be current.
+    def __init__(self, texels: numpy.ndarray, internal_format: "BufferTexture.Format") -> None:
+        """Create the buffer texture and upload the texels. An OpenGL context has to be current.
 
-        :param data: The texels, as a numpy array: the type has to match the internal format (for example float32 for the RGB32F
+        :param texels: The texels, as a numpy array: the type has to match the internal format (for example float32 for the RGB32F
                      format, float16 for RGBA16F, uint8 for RGBA8UI, uint32 for R32UI), and the number of values per texel as well.
         :param internal_format: One of the `BufferTexture.Format`.
         """
@@ -41,8 +41,8 @@ class BufferTexture:
         self._buffer = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
         self._buffer.create()
         self._buffer.bind()
-        data = numpy.ascontiguousarray(data)
-        self._buffer.allocate(sip.voidptr(data), data.nbytes)  # Copy the np.array data directly to the texture buffer
+        texels = numpy.ascontiguousarray(texels)
+        self._buffer.allocate(sip.voidptr(texels), texels.nbytes)  # Copy the np.array data directly to the texture buffer
         self._buffer.release()
         self._texture_id = int(self._gl.glGenTextures(1))
         self._gl.glBindTexture(self._gl.GL_TEXTURE_BUFFER, self._texture_id)
