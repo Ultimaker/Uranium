@@ -75,6 +75,26 @@ def test_setProperty(setting_definition, instance_container):
     with pytest.raises(AttributeError):
         instance.setProperty("something", 10)
 
+@pytest.mark.parametrize("formula", [
+    "__import__('os').system('echo omgzomg')",
+    "(lambda: 1)()",
+    "b'abc'.decode()",
+    "(g.gi_frame.f_back for g in (1,))",
+    "[c for c in (1, 2)]",
+])
+def test_setPropertyRejectsUnsafeFormula(setting_definition, instance_container, formula):
+    """Formulas of profiles (which can be loaded from untrusted 3MF files) go through setProperty."""
+
+    instance = UM.Settings.SettingInstance.SettingInstance(setting_definition, instance_container)
+    instance_container.addInstance(instance)
+
+    instance.setProperty("value", "=" + formula)
+
+    function = instance.value
+    assert isinstance(function, UM.Settings.SettingFunction.SettingFunction)
+    assert not function.isValid()
+    assert function(instance_container) is None
+
 test_validationState_data = [
     {"value": 10.0, "state": UM.Settings.Validator.ValidatorState.Valid},
     {"value": 4.0, "state": UM.Settings.Validator.ValidatorState.MinimumWarning},
