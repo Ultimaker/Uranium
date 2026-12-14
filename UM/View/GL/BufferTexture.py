@@ -15,7 +15,7 @@ class BufferTexture:
 
     It allows to give big arrays of data to the shaders without using vertex attributes, for example for the shaders that
     generate their geometry from the vertex index (vertex pulling). It can be bound like any other texture
-    (:py:meth:`UM.View.GL.ShaderProgram.ShaderProgram.setTexture`), and the matching uniform of the shader (a `samplerBuffer`,
+    (`UM.View.GL.ShaderProgram.ShaderProgram.setTexture`), and the matching uniform of the shader (a `samplerBuffer`,
     an `isamplerBuffer` or a `usamplerBuffer`) has to be set to the texture unit.
 
     Buffer textures are part of OpenGL 3.1 and later.
@@ -35,7 +35,7 @@ class BufferTexture:
 
         :param data: The texels, as a numpy array: the type has to match the internal format (for example float32 for the RGB32F
                      format, float16 for RGBA16F, uint8 for RGBA8UI, uint32 for R32UI), and the number of values per texel as well.
-        :param internal_format: One of the :py:class:`BufferTexture.Format`.
+        :param internal_format: One of the `BufferTexture.Format`.
         """
         self._gl = OpenGL.getInstance().getBindingsObject()
         self._buffer = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
