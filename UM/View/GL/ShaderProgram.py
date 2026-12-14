@@ -32,6 +32,7 @@ class ShaderProgram:
     be used for uniform values and uniform and attribute bindings.
     """
     __include_regex = re.compile(r'#include[ \t]+"([^"]+)"[ \t\r]*$', re.MULTILINE)
+    __config_include_regex = re.compile(r'^#include[ \t]+"([^"]+)"[ \t\r]*$', re.MULTILINE)  # Not indented, so it is not in the code of a shader
 
     def __init__(self) -> None:
         self._bindings: Dict[str, str] = {}
@@ -59,7 +60,9 @@ class ShaderProgram:
 
         :note The shaders can include other files, with the `#include "file_name"` directive alone on a line: it is replaced
         by the content of the file, that is searched relatively to the directory of the shader program file. The included
-        files cannot include other files.
+        files cannot include other files. The same directive can also be used, not indented, in the lines of the sections of the
+        uniform defaults and of the bindings, to share them between several shader program files: the sections are merged when they are
+        declared several times.
 
         :param file_name: The shader file to load.
         :param version: can be used for a special version of the shader. it will be appended
@@ -74,10 +77,11 @@ class ShaderProgram:
         geometry_key = "geometry" + version
 
         # Hashtags should not be ignored, they are part of GLSL.
-        parser = configparser.ConfigParser(interpolation = None, comment_prefixes = (';', ))
+        parser = configparser.ConfigParser(interpolation = None, comment_prefixes = (';', ), strict = False)  # Not strict: a section can be declared several times, the included files can add to it
         parser.optionxform = lambda option: option  # type: ignore
         try:
-            parser.read(file_name, encoding = "UTF-8")
+            with open(file_name, encoding = "UTF-8") as shader_file:
+                parser.read_string(self._resolveIncludes(shader_file.read(), file_name, self.__config_include_regex))
         except EnvironmentError:
             raise InvalidShaderProgramError("{0} can't be opened for reading.".format(file_name))
         except UnicodeDecodeError:
@@ -91,13 +95,13 @@ class ShaderProgram:
         if vertex_key not in parser["shaders"] or fragment_key not in parser["shaders"]:
             raise InvalidShaderProgramError("{0} is missing a shader [{1}, {2}]".format(file_name, vertex_key, fragment_key))
 
-        vertex_code = self._resolveIncludes(parser["shaders"][vertex_key], file_name)
+        vertex_code = self._resolveIncludes(parser["shaders"][vertex_key], file_name, self.__include_regex)
         if self._debug_shader:
             vertex_code_str = "\n".join(["%4i %s" % (i, s) for i, s in enumerate(vertex_code.split("\n"))])
             Logger.log("d", "Vertex shader")
             Logger.log("d", vertex_code_str)
 
-        fragment_code = self._resolveIncludes(parser["shaders"][fragment_key], file_name)
+        fragment_code = self._resolveIncludes(parser["shaders"][fragment_key], file_name, self.__include_regex)
         if self._debug_shader:
             fragment_code_str = "\n".join(["%4i %s" % (i, s) for i, s in enumerate(fragment_code.split("\n"))])
             Logger.log("d", "Fragment shader")
@@ -109,7 +113,7 @@ class ShaderProgram:
             raise InvalidShaderProgramError(f"Could not set fragment shader from '{file_name}'.")
         # Geometry shader is optional and only since version OpenGL 3.2 or with extension ARB_geometry_shader4
         if geometry_key in parser["shaders"]:
-            code = self._resolveIncludes(parser["shaders"][geometry_key], file_name)
+            code = self._resolveIncludes(parser["shaders"][geometry_key], file_name, self.__include_regex)
             if self._debug_shader:
                 code_str = "\n".join(["%4i %s" % (i, s) for i, s in enumerate(code.split("\n"))])
                 Logger.log("d", "Loading geometry shader... \n")
@@ -131,14 +135,14 @@ class ShaderProgram:
             for key, value in parser["attributes"].items():
                 self.addAttributeBinding(key, value)
 
-    def _resolveIncludes(self, shader_code: str, including_file_name: str) -> str:
-        """Replace the `#include "file_name"` directives by the content of the files."""
+    def _resolveIncludes(self, text: str, including_file_name: str, include_regex: re.Pattern) -> str:
+        """Replace the `#include "file_name"` directives that match the regular expression by the content of the files."""
 
         directory = os.path.dirname(including_file_name)
 
         def replace(match: re.Match) -> str:
-            line_start = shader_code.rfind("\n", 0, match.start()) + 1
-            if shader_code[line_start:match.start()].strip():
+            line_start = text.rfind("\n", 0, match.start()) + 1
+            if text[line_start:match.start()].strip():
                 return match.group(0)  # The directive is not alone on its line, for example it is in a comment
 
             included_file_name = os.path.join(directory, match.group(1))
@@ -149,7 +153,7 @@ class ShaderProgram:
             except (EnvironmentError, UnicodeDecodeError) as e:
                 raise InvalidShaderProgramError(f"Could not include '{included_file_name}' from '{including_file_name}': {e}")
 
-        return self.__include_regex.sub(replace, shader_code)
+        return include_regex.sub(replace, text)
 
     def setVertexShader(self, shader: str) -> bool:
         """Set the vertex shader to use.
