@@ -89,6 +89,15 @@ def test_hasData():
     assert filled_mesh.hasIndices()
 
 
+def test_getColors():
+    # The colors of a mesh that has several of them are given as they are
+    colors = numpy.array([[1.0, 0.5, 0.25, 1.0], [0.0, 0.5, 1.0, 1.0], [0.1, 0.2, 0.3, 1.0]], dtype=numpy.float32)
+    mesh_data = MeshData(vertices = numpy.zeros((3, 3), dtype=numpy.float32), colors = colors)
+
+    assert numpy.array_equal(mesh_data.getColors(), colors)
+    assert MeshData().getColors() is None
+
+
 def test_counts():
     empty_mesh = MeshData()
 
