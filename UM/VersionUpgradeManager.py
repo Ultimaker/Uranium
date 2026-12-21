@@ -413,17 +413,21 @@ class VersionUpgradeManager:
             new_filenames = [filename + extension for filename in filenames_without_extension]
             configuration_files_absolute = [os.path.join(storage_path, filename) for filename in new_filenames]
 
-            # On Linux, an old preferences file may linger in the data path while the preferences in use are in the
-            # config path. The old file stays in place, so it would overwrite the user's preferences on every start.
-            if resource_type == Resources.Preferences and any(
-                os.path.exists(path) and not os.path.samefile(path, configuration_file_absolute)
-                for path in configuration_files_absolute
-            ):
-                Logger.log("i", "Not upgrading %s, there already are preferences in %s.",
-                           configuration_file_absolute, storage_path)
-                return False
+            # An old file that isn't overwritten itself stays in place, so it is upgraded again on every start. This
+            # happens to preferences that were left in the data path on Linux. Don't let them replace those in use.
+            files_to_keep: Set[str] = set()
+            if resource_type == Resources.Preferences:
+                old_file = os.path.realpath(configuration_file_absolute)
+                file_in_use = os.path.join(storage_path, configuration_file)
+                files_to_keep = {path for path in [file_in_use] + configuration_files_absolute
+                                 if os.path.exists(path) and os.path.realpath(path) != old_file}
+                if file_in_use in files_to_keep:
+                    Logger.log("i", "Not upgrading %s, since %s is in use.", configuration_file_absolute, file_in_use)
+                    return False
 
             for file_idx, configuration_file_absolute in enumerate(configuration_files_absolute):
+                if configuration_file_absolute in files_to_keep:
+                    continue
                 try:
                     with SaveFile(os.path.join(configuration_file_absolute), "w", encoding = "utf-8") as file_handle:
                         file_handle.write(files_data[file_idx])  # Save the new file.
