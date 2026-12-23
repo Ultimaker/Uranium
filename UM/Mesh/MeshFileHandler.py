@@ -7,7 +7,7 @@ from PyQt6.QtCore import QObject, QUrl  # For typing.
 from UM.Logger import Logger
 from UM.Math.Matrix import Matrix
 from UM.Math.Vector import Vector
-from UM.FileHandler.FileHandler import FileHandler
+from UM.FileHandler.FileHandler import FileHandler, resolveAnySymlink
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from UM.Qt.QtApplication import QtApplication
@@ -33,7 +33,11 @@ class MeshFileHandler(FileHandler):
         """
 
         try:
-            results = reader.read(file_name)
+            scene = self._application.getController().getScene()
+            file_path = resolveAnySymlink(file_name)
+            # Direct reads (e.g. workspaces) record their own contents. Here, centering can still fail.
+            with scene.deferFileContents(file_path):
+                results = reader.read(file_name)
             if results is not None:
                 if type(results) is not list:
                     results = [results]
@@ -54,6 +58,8 @@ class MeshFileHandler(FileHandler):
                                 m.translate(-extents.center)
                                 node.setMeshData(node.getMeshData().getTransformed(m))
                                 node.translate(extents.center)
+
+                scene.setFileContents(file_path, results)
                 return results
 
         except OSError as e:

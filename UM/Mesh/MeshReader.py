@@ -40,6 +40,8 @@ class MeshReader(FileReader):
                     Logger.warning(f"Loaded file {file_name} has no associated MIME type.")
                     # Leave MIME type at None then.
 
+        UM.Application.Application.getInstance().getController().getScene().setFileContents(file_name, meshes)
+
         return result
 
     def _read(self, file_name: str) -> Union[SceneNode, List[SceneNode]]:
