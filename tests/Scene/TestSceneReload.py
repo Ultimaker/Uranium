@@ -7,10 +7,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from UM.Math.AxisAlignedBox import AxisAlignedBox
 from UM.Math.Vector import Vector
 from UM.Mesh.MeshBuilder import MeshBuilder
 from UM.Mesh.MeshFileHandler import MeshFileHandler
 from UM.Mesh.MeshReader import MeshReader
+from UM.Mesh.ReadMeshJob import ReadMeshJob
 from UM.Scene.GroupDecorator import GroupDecorator
 from UM.Scene.Iterator.DepthFirstIterator import DepthFirstIterator
 from UM.Scene.Scene import Scene
@@ -41,28 +43,6 @@ def group(*parts: SceneNode) -> SceneNode:
     return node
 
 
-class FakeJob:
-    """Reads the file in the same way as a ReadMeshJob, but only when we tell it to."""
-
-    def __init__(self, read, *args, **kwargs) -> None:
-        self._read = read
-        self._result = None  # type: Optional[List[SceneNode]]
-        self.finished = MagicMock()
-
-    def start(self) -> None:
-        self._result = self._read()
-
-    def finish(self) -> None:
-        for call in self.finished.connect.call_args_list:
-            call.args[0](self)
-
-    def getResult(self) -> Optional[List[SceneNode]]:
-        return self._result
-
-    def getFileName(self) -> str:
-        return FILE
-
-
 class Reloader:
     """A scene with a file in it that can be changed and reloaded."""
 
@@ -72,8 +52,14 @@ class Reloader:
         self.application.getController().getScene.return_value = self.scene
         with patch.object(MeshFileHandler, "_FileHandler__instance", None):  # Because it's a singleton.
             self.file_handler = MeshFileHandler(self.application)
+        self.application.getMeshFileHandler.return_value = self.file_handler
+        self.application.getInstance.return_value = self.application
+        self.reader = MeshReader()
+        self.reader.setPluginId("TestReader")
+        self.reader._supported_extensions = [".3mf"]
+        self.file_handler.addReader(self.reader)
         self.new = []  # type: List[Tuple[SceneNode, Optional[SceneNode]]]
-        self.scene.newModelsLoaded.emit = self._onNewModelsLoaded  # Signals only work if there is an application.
+        self.scene.newModelsLoaded.connect(self._onNewModelsLoaded)
 
     def _onNewModelsLoaded(self, nodes: List[Tuple[SceneNode, Optional[SceneNode]]], file_path: str) -> None:
         assert file_path == FILE
@@ -81,24 +67,27 @@ class Reloader:
         for node, parent in nodes:
             (parent or self.scene.getRoot()).addChild(node)
 
-    def read(self, nodes: List[SceneNode]) -> List[SceneNode]:
-        reader = MeshReader()
-        reader._read = lambda _: nodes
-        with patch("UM.Application.Application.getInstance", MagicMock(return_value = self.application)):
-            return self.file_handler.readerRead(reader, FILE)
-
     def load(self, *nodes: SceneNode) -> None:
-        for node in self.read(list(nodes)):
+        self.reader._read = lambda _: list(nodes)
+        with patch("UM.Application.Application.getInstance", return_value = self.application):
+            job = ReadMeshJob(FILE)
+            job.run()
+        for node in job.getResult():
             self.scene.getRoot().addChild(node)
 
-    def startReload(self, *nodes: SceneNode) -> FakeJob:
-        job = FakeJob(lambda: self.read(list(nodes)))
-        with patch("UM.Scene.Scene.ReadMeshJob", MagicMock(return_value = job)), patch("os.path.isfile", MagicMock(return_value = True)):
-            self.scene.reloadNodes([node for node in DepthFirstIterator(self.scene.getRoot()) if node.getMeshData()], FILE)
+    def startReload(self, *nodes: SceneNode, file_path: str = FILE) -> ReadMeshJob:
+        """Run the read synchronously and let the test decide when to deliver the result."""
+        self.reader._read = lambda _: list(nodes)
+        with patch("UM.Application.Application.getInstance", return_value = self.application), patch("os.path.isfile", return_value = True), \
+                patch.object(ReadMeshJob, "start", autospec = True) as start:
+            self.scene.reloadNodes([node for node in DepthFirstIterator(self.scene.getRoot()) if node.getMeshData()], file_path)
+            job = start.call_args.args[0]
+            job.run()
         return job
 
     def reload(self, *nodes: SceneNode) -> None:
-        self.startReload(*nodes).finish()
+        job = self.startReload(*nodes)
+        job.finished.emit(job)
 
     def blocks(self) -> List[Tuple[str, float, float, float]]:
         """The name, height, bottom and X position of all blocks in the scene."""
@@ -111,7 +100,7 @@ class Reloader:
 
 
 @pytest.fixture
-def reloader() -> Reloader:
+def reloader(application) -> Reloader:
     return Reloader()
 
 
@@ -154,8 +143,60 @@ def test_reloadBeforePreviousFinished(reloader):
     reloader.load(model("a", 10))
     jobs = [reloader.startReload(model("a", 10), model("b", 10)) for _ in range(2)]
     for job in jobs:
-        job.finish()
+        job.finished.emit(job)
     assert [block[:2] for block in reloader.blocks()] == [("a", 10), ("b", 10)]
+
+
+def test_overlappingReloadsUseCompletedContents(reloader):
+    reloader.load(model("a", 10))
+    first = reloader.startReload(model("a", 10), model("b", 10))
+    second = reloader.startReload(model("a", 10), model("b", 10), model("c", 10))
+
+    # The first read hasn't been applied yet, so both additions are new to the scene.
+    second.finished.emit(second)
+    assert [node.getName() for node, _ in reloader.new] == ["b", "c"]
+    first.finished.emit(first)
+    reloader.reload(model("a", 10), model("b", 10), model("c", 10))
+    assert len(reloader.new) == 2
+    assert len(reloader.scene._file_contents[FILE]) == 1
+
+
+def test_failedReloadDoesNotSupersedePendingResult(reloader):
+    reloader.load(model("a", 10))
+    first = reloader.startReload(model("a", 10), model("b", 10))
+    second = reloader.startReload(model("a", 10), model("c", 10))
+    second.setError(ValueError())  # A worker can fail after reading but before finishing the job.
+    second.finished.emit(second)
+    first.finished.emit(first)
+    assert [node.getName() for node, _ in reloader.new] == ["b"]
+
+
+def test_failedCenteringKeepsPreviousContents(reloader):
+    reloader.load(model("a", 10))
+    with patch.object(SceneNode, "setCenterPosition", side_effect = OSError):
+        reloader.reload(model("a", 10), model("b", 10))
+    reloader.reload(model("a", 10), model("b", 10))
+    assert [node.getName() for node, _ in reloader.new] == ["b"]
+
+
+def test_reloadThroughShortcut(reloader):
+    reloader.load(model("a", 10))
+    with patch("UM.FileHandler.FileHandler.QFileInfo") as info:
+        info.return_value.symLinkTarget.return_value = FILE
+        job = reloader.startReload(model("a", 10), model("b", 10), file_path = "/models.lnk")
+    job.finished.emit(job)
+    assert [node.getName() for node, _ in reloader.new] == ["b"]
+    assert len(reloader.scene._file_contents[FILE]) == 1
+
+
+def test_repeatedScaledGroupReloads(reloader):
+    reloader.scene._maximum_bounds = AxisAlignedBox(maximum = Vector(5, 100, 100))
+    reloader.application.getPreferences().getValue.side_effect = lambda key: key == "mesh/scale_to_fit"
+    reloader.load(group(model("box", 10), model("lid", 2, bottom = 10)))
+    for height in (20, 30, 40):
+        reloader.reload(group(model("box", height), model("lid", 2, bottom = height)))
+        assert reloader.blocks() == [("box", height / 2, 0, 0), ("lid", 1, height / 2, 0)]
+        assert len(reloader.scene._file_contents[FILE]) == 1
 
 
 def test_partsKeepFitting(reloader):
@@ -183,10 +224,17 @@ def test_groupInGroup(reloader):
     assert reloader.blocks() == [("box", 25, 0, 0), ("lid", 2, 25, 0), ("knob", 1, 27, 0), ("lid", 2, 25, 20), ("knob", 1, 27, 20), ("lid", 2, 10, 40), ("knob", 1, 12, 40)]
 
 
-def test_openedAgainAfterChange(reloader):
-    for height in (10, 15):
-        reloader.load(group(model("box", height), model("lid", 2, bottom = height)))
+@pytest.mark.parametrize("pending_reload", [False, True])
+def test_openedAgainAfterChange(reloader, pending_reload):
+    reloader.load(group(model("box", 10), model("lid", 2, bottom = 10)))
+    if pending_reload:
+        job = reloader.startReload(group(model("box", 12), model("lid", 2, bottom = 12)))
+    reloader.load(group(model("box", 15), model("lid", 2, bottom = 15)))
+    if pending_reload:
+        job.finished.emit(job)
+
     reloader.reload(group(model("box", 25), model("lid", 2, bottom = 25)))
+    assert len(reloader.scene._file_contents[FILE]) == 2
     assert reloader.new == []
     assert reloader.blocks() == [("box", 25, 0, 0), ("lid", 2, 25, 0)] * 2
 

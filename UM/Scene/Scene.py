@@ -1,15 +1,17 @@
 # Copyright (c) 2022 Ultimaker B.V.
 # Uranium is released under the terms of the LGPLv3 or higher.
 
+from contextvars import ContextVar
 from copy import deepcopy
 import functools  # For partial to update files that were changed.
 import os.path  # To watch files for changes.
 import tempfile
 import threading
-from typing import Callable, List, Optional, Set, Any, Dict, Tuple
+from typing import Callable, List, Optional, Any, Dict, Tuple
 
 from PyQt6.QtCore import QFileSystemWatcher  # To watch files for changes.
 
+from UM.FileHandler.FileHandler import resolveAnySymlink
 from UM.Logger import Logger
 from UM.Math.Matrix import Matrix
 from UM.Mesh.ReadMeshJob import ReadMeshJob  # To reload a mesh when its file was changed.
@@ -28,6 +30,30 @@ from time import time
 
 _MeshKey = Tuple[Optional[str], bool]  # The ID of a mesh, and whether it is a part of a group.
 _FileContents = Dict[_MeshKey, List[List[Matrix]]]  # Where the meshes in a file are. See _getTransformations.
+
+
+# Readers also run outside mesh jobs, for example when opening a workspace. Only the
+# worker reloading this file should defer recording it until the scene applies it.
+_reloading_file: ContextVar[Optional[str]] = ContextVar("reloading_file", default = None)
+
+
+class _ReloadMeshJob(ReadMeshJob):
+    def __init__(self, file_path: str, on_reload: Callable, on_done: Optional[Callable]) -> None:
+        super().__init__(file_path, add_to_recent_files = file_path != tempfile.gettempdir())
+        # Signal connections are weak. Keep the callbacks alive for the lifetime of this job.
+        self._on_reload = on_reload
+        self._on_done = on_done
+        self.finished.connect(on_reload)
+        if on_done:
+            self.finished.connect(on_done)
+
+    def run(self) -> None:
+        token = _reloading_file.set(self.getFileName())
+        try:
+            super().run()
+        finally:
+            _reloading_file.reset(token)
+
 
 @signalemitter
 class Scene:
@@ -53,11 +79,9 @@ class Scene:
 
         self._reload_message: Optional[Message] = None
 
-        # For every file, what was in it each time that it was read. The last one is the most recent.
+        # Keep one snapshot per open. Reloads update the latest one.
         self._file_contents: Dict[str, List[_FileContents]] = {}
-
-        # Need to keep these in memory. This is a memory leak every time you refresh, but a tiny one.
-        self._callbacks: Set[Callable] = set()
+        self._pending_reloads: Dict[str, List[_ReloadMeshJob]] = {}
 
         self._metadata: Dict[str, Any] = {}
 
@@ -186,6 +210,9 @@ class Scene:
         :param replace_last: Whether this is still the same time that the file was read, but with the nodes changed.
         """
 
+        if file_path == _reloading_file.get():
+            return  # _reloadJobFinished records the completed result.
+
         if nodes:  # Otherwise reading failed, so keep what we have.
             # Keep the older ones: If the file gets opened again instead of reloaded, there are models from both in the scene.
             contents = self._file_contents.setdefault(file_path, [])
@@ -290,32 +317,36 @@ class Scene:
         if not file_path or not os.path.isfile(file_path):  # File doesn't exist anymore.
             return
 
-        dir_path = os.path.normpath(os.path.dirname(file_path))
-        job = ReadMeshJob(file_path, add_to_recent_files=file_path != tempfile.gettempdir())  # Don't add temp files to the recent files list
+        file_path = resolveAnySymlink(file_path)
         previous_contents = self._file_contents.get(file_path, []).copy()
         reload_finished_callback = functools.partial(self._reloadJobFinished, nodes, previous_contents)
-
-        # Store it so it won't get garbage collected. This is a memory leak, but just one partial per reload so
-        # it's not much.
-        self._callbacks.add(reload_finished_callback)
-
-        job.finished.connect(reload_finished_callback)
-        if on_done:
-            self._callbacks.add(on_done)
-            job.finished.connect(on_done)
+        job = _ReloadMeshJob(file_path, reload_finished_callback, on_done)
+        self._pending_reloads.setdefault(file_path, []).append(job)
         job.start()
 
-    def _reloadJobFinished(self, replaced_nodes: List[SceneNode], previous_contents: List[_FileContents], job: ReadMeshJob) -> None:
+    def _reloadJobFinished(self, replaced_nodes: List[SceneNode], previous_contents: List[_FileContents], job: _ReloadMeshJob) -> None:
         """Triggered when reloading has finished.
 
         This then puts the resulting mesh data in the nodes, and looks for what is new in the file.
         Objects in the scene that are not in the reloaded file will be kept. (same as in the ReloadAll action)
         :param replaced_nodes: The nodes in the scene that came from this file.
-        :param previous_contents: What was in the file each time it was read before. The last one will be updated to what
-        is in the file now.
+        :param previous_contents: Snapshots of the file when the reload was requested, one per open.
         """
-        if not job.getResult():
-            return  # Reading failed.
+        file_path = job.getFileName()
+        pending = self._pending_reloads.get(file_path, [])
+        if job not in pending:
+            return  # A newer reload already succeeded.
+        failed = job.hasError() or not job.getResult()
+        if failed:
+            pending.remove(job)
+        else:
+            # A late result must not roll back the meshes or make additions look new again.
+            del pending[:pending.index(job) + 1]
+        if not pending:
+            del self._pending_reloads[file_path]
+        if failed:
+            return
+
         mesh_nodes = self._getMeshNodes(job.getResult())
         last_contents = previous_contents[-1] if previous_contents else {}
 
@@ -378,9 +409,8 @@ class Scene:
         # Change this in place. If the user reloads again before this one is finished, that has the same previous contents.
         last_contents.clear()
         last_contents.update(self._getContents(mesh_nodes))
-        all_contents = self._file_contents.get(job.getFileName(), [])
-        if all_contents.count(last_contents) > 1:  # It was added when reading the file too. Don't let this grow with every reload.
-            all_contents.remove(last_contents)
+        if not previous_contents:
+            self._file_contents.setdefault(file_path, [last_contents])
 
         if new_models:
-            self.newModelsLoaded.emit(new_models, job.getFileName())
+            self.newModelsLoaded.emit(new_models, file_path)
