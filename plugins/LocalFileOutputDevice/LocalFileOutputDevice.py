@@ -122,7 +122,8 @@ class LocalFileOutputDevice(ProjectOutputDevice):
         if not dialog.exec():
             raise OutputDeviceError.UserCanceledError()
 
-        save_path = dialog.directory().absolutePath()
+        # Don't use dialog.directory() here. On Linux, it stays the folder that the dialog started in.
+        save_path = os.path.dirname(dialog.selectedFiles()[0])
         if not Application.getInstance().getPreferences().getValue("local_file/use_fixed_dialog_paths"):
             Application.getInstance().getPreferences().setValue("local_file/dialog_save_path", save_path)
 
