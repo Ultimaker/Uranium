@@ -25,12 +25,16 @@ MenuItem
 
     function replaceText(txt)
     {
-        var index = txt.indexOf("&")
-        if(index >= 0)
+        // As in Qt, "&&" is a normal ampersand and a single ampersand marks the character after it as the shortcut.
+        // An ampersand in front of a space is shown as well, since it's most likely not meant as a shortcut.
+        var shortcut = /^((?:[^&]|&&|&(?=\s|$))*)&([^&\s])/.exec(txt)
+        if(!shortcut)
         {
-            txt = txt.replace(txt.substr(index, 2), "<u>" + txt.substr(index + 1, 1) + "</u>")
+            return txt.replace(/&&/g, "&")
         }
-        return txt
+        var before = shortcut[1].replace(/&&?/g, "&amp;")
+        var after = txt.substr(shortcut[0].length).replace(/&&?/g, "&amp;")
+        return before + "<u>" + shortcut[2] + "</u>" + after
     }
 
     arrow: Image
