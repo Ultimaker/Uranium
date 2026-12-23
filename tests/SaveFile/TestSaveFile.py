@@ -36,8 +36,7 @@ class TestSaveFile(unittest.TestCase):
 
         # Start two processes that try to write to the same file
         with Pool(processes = 2) as p:
-            p.apply_async(write_dual, [path])
-            p.apply(write_dual, [path])
+            p.map(write_dual, [path, path])
 
         # Once done, there should be just one file
         self.assertEqual(len(os.listdir(self._temp_dir.name)), 1)
