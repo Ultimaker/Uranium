@@ -1,13 +1,14 @@
 # Copyright (c) 2022 Ultimaker B.V.
 # Uranium is released under the terms of the LGPLv3 or higher.
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 import functools  # For partial to update files that were changed.
 import os.path  # To watch files for changes.
 import tempfile
 import threading
-from typing import Callable, List, Optional, Any, Dict, Tuple
+from typing import Callable, Iterator, List, Optional, Any, Dict, Tuple
 
 from PyQt6.QtCore import QFileSystemWatcher  # To watch files for changes.
 
@@ -31,10 +32,7 @@ from time import time
 _MeshKey = Tuple[Optional[str], bool]  # The ID of a mesh, and whether it is a part of a group.
 _FileContents = Dict[_MeshKey, List[List[Matrix]]]  # Where the meshes in a file are. See _getTransformations.
 
-
-# Readers also run outside mesh jobs, for example when opening a workspace. Only the
-# worker reloading this file should defer recording it until the scene applies it.
-_reloading_file: ContextVar[Optional[str]] = ContextVar("reloading_file", default = None)
+_deferred_file: ContextVar[Optional[str]] = ContextVar("deferred_file", default = None)
 
 
 class _ReloadMeshJob(ReadMeshJob):
@@ -48,11 +46,9 @@ class _ReloadMeshJob(ReadMeshJob):
             self.finished.connect(on_done)
 
     def run(self) -> None:
-        token = _reloading_file.set(self.getFileName())
-        try:
+        # Only _reloadJobFinished can tell whether this result should be applied.
+        with Scene.deferFileContents(self.getFileName()):
             super().run()
-        finally:
-            _reloading_file.reset(token)
 
 
 @signalemitter
@@ -202,23 +198,29 @@ class Scene:
 
         self._file_watcher.removePath(file_path)
 
-    def setFileContents(self, file_path: str, nodes: List[SceneNode], replace_last: bool = False) -> None:
+    @staticmethod
+    @contextmanager
+    def deferFileContents(file_path: str) -> Iterator[None]:
+        """Leave recording this file to the caller once it has finished processing the meshes."""
+        token = _deferred_file.set(file_path)
+        try:
+            yield
+        finally:
+            _deferred_file.reset(token)
+
+    def setFileContents(self, file_path: str, nodes: List[SceneNode]) -> None:
         """Remember which meshes were read from a file, to be able to see what is different when it gets reloaded.
 
         :param file_path: The path to the file that was read.
         :param nodes: The nodes that were read from the file.
-        :param replace_last: Whether this is still the same time that the file was read, but with the nodes changed.
         """
 
-        if file_path == _reloading_file.get():
-            return  # _reloadJobFinished records the completed result.
+        if not nodes or file_path == _deferred_file.get():
+            return
 
-        if nodes:  # Otherwise reading failed, so keep what we have.
-            # Keep the older ones: If the file gets opened again instead of reloaded, there are models from both in the scene.
-            contents = self._file_contents.setdefault(file_path, [])
-            if replace_last:
-                del contents[-1:]
-            contents.append(self._getContents(self._getMeshNodes(nodes)))
+        # Keep older opens too, since their models can still be in the scene.
+        contents = self._getContents(self._getMeshNodes(nodes))
+        self._file_contents.setdefault(file_path, []).append(contents)
 
     @staticmethod
     def _getMeshNodes(nodes: List[SceneNode]) -> Dict[_MeshKey, List[SceneNode]]:

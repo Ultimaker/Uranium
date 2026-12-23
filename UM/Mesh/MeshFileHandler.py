@@ -33,7 +33,11 @@ class MeshFileHandler(FileHandler):
         """
 
         try:
-            results = reader.read(file_name)
+            scene = self._application.getController().getScene()
+            file_path = resolveAnySymlink(file_name)
+            # Direct reads (e.g. workspaces) record their own contents. Here, centering can still fail.
+            with scene.deferFileContents(file_path):
+                results = reader.read(file_name)
             if results is not None:
                 if type(results) is not list:
                     results = [results]
@@ -55,8 +59,7 @@ class MeshFileHandler(FileHandler):
                                 node.setMeshData(node.getMeshData().getTransformed(m))
                                 node.translate(extents.center)
 
-                # The reader already did this, but centering the meshes changed their positions.
-                self._application.getController().getScene().setFileContents(resolveAnySymlink(file_name), results, replace_last = True)
+                scene.setFileContents(file_path, results)
                 return results
 
         except OSError as e:

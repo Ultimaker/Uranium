@@ -171,10 +171,14 @@ def test_failedReloadDoesNotSupersedePendingResult(reloader):
     assert [node.getName() for node, _ in reloader.new] == ["b"]
 
 
-def test_failedCenteringKeepsPreviousContents(reloader):
+@pytest.mark.parametrize("read", [Reloader.load, Reloader.reload])
+def test_failedCenteringKeepsPreviousContents(reloader, read):
     reloader.load(model("a", 10))
+    previous_contents = deepcopy(reloader.scene._file_contents)
     with patch.object(SceneNode, "setCenterPosition", side_effect = OSError):
-        reloader.reload(model("a", 10), model("b", 10))
+        read(reloader, model("a", 10), model("b", 10))
+    assert reloader.scene._file_contents == previous_contents
+
     reloader.reload(model("a", 10), model("b", 10))
     assert [node.getName() for node, _ in reloader.new] == ["b"]
 
