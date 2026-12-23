@@ -169,10 +169,39 @@ def test_partsKeepFitting(reloader):
     assert reloader.blocks() == [("box", 25, 0, 50), ("lid", 2, 25, 50)] * 2
 
 
+def test_groupInGroup(reloader):
+    def assembly(height: float) -> SceneNode:
+        tops = [group(model("lid", 2), model("knob", 1, bottom = 2)) for _ in range(3)]
+        for index, top in enumerate(tops):
+            top.setPosition(Vector(index * 20, height, 0))
+        return group(model("box", height), *tops)
+
+    reloader.load(assembly(10))
+    reloader.scene.getRoot().getChildren()[0].getChildren()[3].translate(Vector(0, 0, 30))  # Moved by the user, so this one stays.
+    reloader.reload(assembly(25))
+    assert reloader.new == []
+    assert reloader.blocks() == [("box", 25, 0, 0), ("lid", 2, 25, 0), ("knob", 1, 27, 0), ("lid", 2, 25, 20), ("knob", 1, 27, 20), ("lid", 2, 10, 40), ("knob", 1, 12, 40)]
+
+
+def test_openedAgainAfterChange(reloader):
+    for height in (10, 15):
+        reloader.load(group(model("box", height), model("lid", 2, bottom = height)))
+    reloader.reload(group(model("box", 25), model("lid", 2, bottom = 25)))
+    assert reloader.new == []
+    assert reloader.blocks() == [("box", 25, 0, 0), ("lid", 2, 25, 0)] * 2
+
+
 def test_samePartMultipleTimes(reloader):
     reloader.load(group(*[model("screw", 10, x = x) for x in (0, 20, 40)]))
     reloader.reload(group(*[model("screw", 15, x = x) for x in (20, 40, 60, 80)]))
     assert reloader.blocks() == [("screw", 15, 0, x) for x in (20, 40, 60, 80)]
+
+
+def test_modelIsAlsoAPart(reloader):
+    reloader.load(model("a", 10), group(model("a", 10), model("lid", 2, bottom = 10)))
+    reloader.reload(model("a", 25), group(model("a", 25), model("lid", 2, bottom = 25)))
+    assert reloader.scene.getRoot().getChildren()[0].getPosition() == Vector(0, 0, 0)  # It's not a part, so it stays in place.
+    assert reloader.blocks()[1:] == [("a", 25, 0, 0), ("lid", 2, 25, 0)]
 
 
 def test_partMovedByUser(reloader):
@@ -188,6 +217,19 @@ def test_newPart(reloader):
     reloader.reload(group(model("box", 10), model("lid", 2, bottom = 10), model("knob", 1, bottom = 12)))
     assert [parent for _, parent in reloader.new] == reloader.scene.getRoot().getChildren()
     assert reloader.blocks() == [("box", 10, 0, 0), ("lid", 2, 10, 0), ("knob", 1, 12, 0)] * 2
+
+
+def test_newPartInGroupInGroup(reloader):
+    def assembly(height: float, *new_parts: SceneNode) -> SceneNode:
+        tops = [group(model("lid", 2), model("knob", 1, bottom = 2), *new_parts), group(model("lid", 2), model("knob", 1, bottom = 2))]
+        for index, top in enumerate(tops):
+            top.setPosition(Vector(index * 20, height, 0))
+        return group(model("box", height), *tops)
+
+    reloader.load(assembly(10))
+    reloader.reload(assembly(25, model("cap", 1, bottom = 3)))
+    assert [parent for _, parent in reloader.new] == [reloader.scene.getRoot().getChildren()[0].getChildren()[1]]
+    assert ("cap", 1, 28, 0) in reloader.blocks()
 
 
 def test_newPartOfRemovedGroup(reloader):

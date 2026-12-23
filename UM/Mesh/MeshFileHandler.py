@@ -56,7 +56,7 @@ class MeshFileHandler(FileHandler):
                                 node.translate(extents.center)
 
                 # The reader already did this, but centering the meshes changed their positions.
-                self._application.getController().getScene().setFileContents(resolveAnySymlink(file_name), results)
+                self._application.getController().getScene().setFileContents(resolveAnySymlink(file_name), results, replace_last = True)
                 return results
 
         except OSError as e:

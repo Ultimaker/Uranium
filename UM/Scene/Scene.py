@@ -27,6 +27,7 @@ i18n_catalog = i18nCatalog("uranium")
 from time import time
 
 _MeshKey = Tuple[Optional[str], bool]  # The ID of a mesh, and whether it is a part of a group.
+_FileContents = Dict[_MeshKey, List[List[Matrix]]]  # Where the meshes in a file are. See _getTransformations.
 
 @signalemitter
 class Scene:
@@ -52,8 +53,8 @@ class Scene:
 
         self._reload_message: Optional[Message] = None
 
-        # For every file, the transformations of the meshes that were in it when it was last read. See _getMeshNodes.
-        self._file_contents: Dict[str, Dict[_MeshKey, List[Matrix]]] = {}
+        # For every file, what was in it each time that it was read. The last one is the most recent.
+        self._file_contents: Dict[str, List[_FileContents]] = {}
 
         # Need to keep these in memory. This is a memory leak every time you refresh, but a tiny one.
         self._callbacks: Set[Callable] = set()
@@ -177,15 +178,20 @@ class Scene:
 
         self._file_watcher.removePath(file_path)
 
-    def setFileContents(self, file_path: str, nodes: List[SceneNode]) -> None:
+    def setFileContents(self, file_path: str, nodes: List[SceneNode], replace_last: bool = False) -> None:
         """Remember which meshes were read from a file, to be able to see what is different when it gets reloaded.
 
         :param file_path: The path to the file that was read.
         :param nodes: The nodes that were read from the file.
+        :param replace_last: Whether this is still the same time that the file was read, but with the nodes changed.
         """
 
         if nodes:  # Otherwise reading failed, so keep what we have.
-            self._file_contents[file_path] = self._getTransformations(self._getMeshNodes(nodes))
+            # Keep the older ones: If the file gets opened again instead of reloaded, there are models from both in the scene.
+            contents = self._file_contents.setdefault(file_path, [])
+            if replace_last:
+                del contents[-1:]
+            contents.append(self._getContents(self._getMeshNodes(nodes)))
 
     @staticmethod
     def _getMeshNodes(nodes: List[SceneNode]) -> Dict[_MeshKey, List[SceneNode]]:
@@ -199,8 +205,20 @@ class Scene:
         return result
 
     @staticmethod
-    def _getTransformations(mesh_nodes: Dict[_MeshKey, List[SceneNode]]) -> Dict[_MeshKey, List[Matrix]]:
-        return {key: [node.getLocalTransformation() for node in nodes] for key, nodes in mesh_nodes.items()}
+    def _getTransformations(node: SceneNode) -> List[Matrix]:
+        """Get the transformation of a node, followed by those of the groups that it's in. A group can be in a group too.
+
+        This doesn't include the outermost node, since that is not a part of anything.
+        """
+        result = []  # type: List[Matrix]
+        while node.getParent():
+            result.append(node.getLocalTransformation())
+            node = node.getParent()
+        return result
+
+    @classmethod
+    def _getContents(cls, mesh_nodes: Dict[_MeshKey, List[SceneNode]]) -> _FileContents:
+        return {key: [cls._getTransformations(node) for node in nodes] for key, nodes in mesh_nodes.items()}
 
     newModelsLoaded = Signal()
     """Emitted when a file is reloaded and there are models in it that weren't there before.
@@ -274,7 +292,7 @@ class Scene:
 
         dir_path = os.path.normpath(os.path.dirname(file_path))
         job = ReadMeshJob(file_path, add_to_recent_files=file_path != tempfile.gettempdir())  # Don't add temp files to the recent files list
-        previous_contents = self._file_contents.get(file_path, {})
+        previous_contents = self._file_contents.get(file_path, []).copy()
         reload_finished_callback = functools.partial(self._reloadJobFinished, nodes, previous_contents)
 
         # Store it so it won't get garbage collected. This is a memory leak, but just one partial per reload so
@@ -287,51 +305,59 @@ class Scene:
             job.finished.connect(on_done)
         job.start()
 
-    def _reloadJobFinished(self, replaced_nodes: List[SceneNode], previous_contents: Dict[_MeshKey, List[Matrix]], job: ReadMeshJob) -> None:
+    def _reloadJobFinished(self, replaced_nodes: List[SceneNode], previous_contents: List[_FileContents], job: ReadMeshJob) -> None:
         """Triggered when reloading has finished.
 
         This then puts the resulting mesh data in the nodes, and looks for what is new in the file.
         Objects in the scene that are not in the reloaded file will be kept. (same as in the ReloadAll action)
         :param replaced_nodes: The nodes in the scene that came from this file.
-        :param previous_contents: What was in the file before. Will be updated to what is in the file now.
+        :param previous_contents: What was in the file each time it was read before. The last one will be updated to what
+        is in the file now.
         """
         if not job.getResult():
             return  # Reading failed.
         mesh_nodes = self._getMeshNodes(job.getResult())
+        last_contents = previous_contents[-1] if previous_contents else {}
 
         reloaded_nodes = []  # type: List[Tuple[SceneNode, SceneNode]]  # Nodes in the scene with their counterpart in the file.
-        for replaced_node in replaced_nodes:
+        # Get all transformations before changing any, since parts can be in the same group.
+        for replaced_node, transformations in [(node, self._getTransformations(node)) for node in replaced_nodes]:
             mesh_id = replaced_node.getMeshData().getMeshId()
-            transformation = replaced_node.getLocalTransformation()
             matching_nodes = mesh_nodes.get((mesh_id, False), [])
-            previous_transformations = []  # type: List[Matrix]
+            matching_parts = mesh_nodes.get((mesh_id, True), [])
+            # The parts with this mesh that were in the same place in their group, with their index in the file.
+            previous_parts = [(index, part) for contents in reversed(previous_contents)
+                              for index, part in enumerate(contents.get((mesh_id, True), [])) if part[:1] == transformations[:1]]
             if mesh_id is None:  # Not all file types have IDs. Without those we can't tell the parts of a group apart.
                 matching_nodes = matching_nodes[-1:]
-            elif transformation in previous_contents.get((mesh_id, True), []) or (mesh_id, False) not in previous_contents:
-                if (mesh_id, True) in mesh_nodes:
-                    matching_nodes = mesh_nodes[(mesh_id, True)]
-                    previous_transformations = previous_contents.get((mesh_id, True), [])
+            elif matching_parts and (previous_parts or (mesh_id, False) not in last_contents):
+                matching_nodes = matching_parts
             if not matching_nodes:
                 continue
 
             # Parts of a group must keep fitting together, so they have to move along with changes in the file. Except
             # if the user moved a part: Then it's not in the same place as in the file any more.
             matching_node = matching_nodes[0]
-            if transformation in previous_transformations:
-                index = previous_transformations.index(transformation)
+            if previous_parts and matching_nodes is matching_parts:
+                # Prefer the one for which the groups around it are in the same place too.
+                index, previous_part = max(previous_parts, key = lambda part: transformations[:len(part[1])] == part[1])
                 if index < len(matching_nodes):
                     matching_node = matching_nodes[index]
-                    replaced_node.setTransformation(matching_node.getLocalTransformation())
+                    node = replaced_node
+                    for current, previous, new in zip(transformations, previous_part, self._getTransformations(matching_node)):
+                        if current == previous:
+                            node.setTransformation(new)
+                        node = node.getParent()
             replaced_node.setMeshData(matching_node.getMeshData())
             reloaded_nodes.append((replaced_node, matching_node))
 
         # Look for what wasn't in the file before. What was there but isn't in the scene now, was removed by the user.
         new_nodes = []  # type: List[SceneNode]
         for (mesh_id, is_part), nodes in mesh_nodes.items():
-            if mesh_id is not None and previous_contents:
-                known_count = len(previous_contents.get((mesh_id, True), []))
+            if mesh_id is not None and last_contents:
+                known_count = len(last_contents.get((mesh_id, True), []))
                 if not is_part:
-                    known_count += len(previous_contents.get((mesh_id, False), []))
+                    known_count += len(last_contents.get((mesh_id, False), []))
                 new_nodes.extend(nodes[known_count:])
 
         new_models = []  # type: List[Tuple[SceneNode, Optional[SceneNode]]]
@@ -350,8 +376,11 @@ class Scene:
                 new_models.extend((deepcopy(part), group) for group in groups)
 
         # Change this in place. If the user reloads again before this one is finished, that has the same previous contents.
-        previous_contents.clear()
-        previous_contents.update(self._getTransformations(mesh_nodes))
+        last_contents.clear()
+        last_contents.update(self._getContents(mesh_nodes))
+        all_contents = self._file_contents.get(job.getFileName(), [])
+        if all_contents.count(last_contents) > 1:  # It was added when reading the file too. Don't let this grow with every reload.
+            all_contents.remove(last_contents)
 
         if new_models:
             self.newModelsLoaded.emit(new_models, job.getFileName())
