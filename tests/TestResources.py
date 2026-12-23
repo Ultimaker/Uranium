@@ -95,7 +95,7 @@ class TestResources(TestCase):
     @unittest.skipIf(platform.system() != "Darwin", "Not on mac")
     def test_getCacheStorageRootPath_Mac(self):
         cache_root_path = Resources._getCacheStorageRootPath()
-        self.assertIsNone("expected None, got %s" % cache_root_path)
+        self.assertIsNone(cache_root_path, "expected None, got %s" % cache_root_path)
 
     @unittest.skipIf(platform.system() != "Linux", "Not on linux")
     def test_getPossibleConfigStorageRootPathList_Linux(self):
