@@ -3,6 +3,7 @@
 
 import os
 import sys
+from pathlib import Path
 
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
@@ -122,16 +123,15 @@ class LocalFileOutputDevice(ProjectOutputDevice):
         if not dialog.exec():
             raise OutputDeviceError.UserCanceledError()
 
-        # Don't use dialog.directory() here. On Linux, it stays the folder that the dialog started in.
-        save_path = os.path.dirname(dialog.selectedFiles()[0])
+        file_name = dialog.selectedFiles()[0]
         if not Application.getInstance().getPreferences().getValue("local_file/use_fixed_dialog_paths"):
+            # The Linux portal can leave dialog.directory() at the starting folder.
+            save_path = str(Path(file_name).absolute().parent)
             Application.getInstance().getPreferences().setValue("local_file/dialog_save_path", save_path)
 
         selected_type = file_types[filters.index(dialog.selectedNameFilter())]
         Application.getInstance().getPreferences().setValue("local_file/last_used_type", selected_type["mime_type"])
 
-        # Get file name from file dialog
-        file_name = dialog.selectedFiles()[0]
         Logger.log("d", "Writing to [%s]..." % file_name)
 
         if os.path.exists(file_name):
