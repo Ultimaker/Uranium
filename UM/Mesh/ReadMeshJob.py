@@ -65,8 +65,11 @@ class ReadMeshJob(ReadFileJob):
                         scale_factor = 1
 
                     if scale_factor != 1:
-                        scale_vector = Vector(scale_factor, scale_factor, scale_factor)
                         display_scale_factor = scale_factor * 100
+                        if scale_factor < 1:
+                            # Leave a bit of room, since rounding errors could put the model just outside the bounds.
+                            scale_factor *= 0.99999
+                        scale_vector = Vector(scale_factor, scale_factor, scale_factor)
 
                         scale_message = Message(i18n_catalog.i18nc("@info:status",
                                                                    "Auto scaled model to {0}% of original size",
