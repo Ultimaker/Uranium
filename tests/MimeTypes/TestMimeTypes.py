@@ -139,7 +139,8 @@ def test_getMimeType(mime_database):
     assert mime.comment == "Custom JPEG MIME Type" # We must get the custom one, not Qt's MIME type.
 
     mime = mime_database.getMimeType("image/png")
-    assert "PNG" in mime.comment  # Qt's MIME type.  # Check only part of the string, because comments are translated!
+    assert mime.name == "image/png"
+    assert mime.comment == PyQt6.QtCore.QMimeDatabase().mimeTypeForName("image/png").comment()
 
     with pytest.raises(MimeTypeNotFoundError):
         mime_database.getMimeType("archive/x-file-that-your-mom-would-fit-in") # Try to fetch some non-existing MIME type.
