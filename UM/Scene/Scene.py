@@ -1,15 +1,17 @@
 # Copyright (c) 2022 Ultimaker B.V.
 # Uranium is released under the terms of the LGPLv3 or higher.
 
+from copy import deepcopy
 import functools  # For partial to update files that were changed.
 import os.path  # To watch files for changes.
 import tempfile
 import threading
-from typing import Callable, List, Optional, Set, Any, Dict
+from typing import Callable, List, Optional, Set, Any, Dict, Tuple
 
 from PyQt6.QtCore import QFileSystemWatcher  # To watch files for changes.
 
 from UM.Logger import Logger
+from UM.Math.Matrix import Matrix
 from UM.Mesh.ReadMeshJob import ReadMeshJob  # To reload a mesh when its file was changed.
 from UM.Message import Message  # To display a message for reloading files that were changed.
 from UM.Scene.Camera import Camera
@@ -23,6 +25,8 @@ if Platform.isWindows():
 
 i18n_catalog = i18nCatalog("uranium")
 from time import time
+
+_MeshKey = Tuple[Optional[str], bool]  # The ID of a mesh, and whether it is a part of a group.
 
 @signalemitter
 class Scene:
@@ -47,6 +51,9 @@ class Scene:
         self._file_watcher.fileChanged.connect(self._onFileChanged)
 
         self._reload_message: Optional[Message] = None
+
+        # For every file, the transformations of the meshes that were in it when it was last read. See _getMeshNodes.
+        self._file_contents: Dict[str, Dict[_MeshKey, List[Matrix]]] = {}
 
         # Need to keep these in memory. This is a memory leak every time you refresh, but a tiny one.
         self._callbacks: Set[Callable] = set()
@@ -170,6 +177,40 @@ class Scene:
 
         self._file_watcher.removePath(file_path)
 
+    def setFileContents(self, file_path: str, nodes: List[SceneNode]) -> None:
+        """Remember which meshes were read from a file, to be able to see what is different when it gets reloaded.
+
+        :param file_path: The path to the file that was read.
+        :param nodes: The nodes that were read from the file.
+        """
+
+        if nodes:  # Otherwise reading failed, so keep what we have.
+            self._file_contents[file_path] = self._getTransformations(self._getMeshNodes(nodes))
+
+    @staticmethod
+    def _getMeshNodes(nodes: List[SceneNode]) -> Dict[_MeshKey, List[SceneNode]]:
+        """Get all nodes with a mesh. The same mesh can be in a file multiple times, so there can be multiple of each."""
+        result = {}  # type: Dict[_MeshKey, List[SceneNode]]
+        for node in nodes:
+            for mesh_node in [node] + node.getAllChildren():
+                mesh_data = mesh_node.getMeshData()
+                if mesh_data:
+                    result.setdefault((mesh_data.getMeshId(), mesh_node is not node), []).append(mesh_node)
+        return result
+
+    @staticmethod
+    def _getTransformations(mesh_nodes: Dict[_MeshKey, List[SceneNode]]) -> Dict[_MeshKey, List[Matrix]]:
+        return {key: [node.getLocalTransformation() for node in nodes] for key, nodes in mesh_nodes.items()}
+
+    newModelsLoaded = Signal()
+    """Emitted when a file is reloaded and there are models in it that weren't there before.
+
+    These are not in the scene yet. It's up to the application to add them.
+    :param nodes: A list of tuples, with each new node and the group in the scene that it's a part of. The group is None
+    if the node isn't a part of an existing group.
+    :param file_path: The path to the file that was reloaded.
+    """
+
     def _onFileChanged(self, file_path: str) -> None:
         """Triggered whenever a file is changed that we currently have loaded."""
 
@@ -233,7 +274,8 @@ class Scene:
 
         dir_path = os.path.normpath(os.path.dirname(file_path))
         job = ReadMeshJob(file_path, add_to_recent_files=file_path != tempfile.gettempdir())  # Don't add temp files to the recent files list
-        reload_finished_callback = functools.partial(self._reloadJobFinished, nodes)
+        previous_contents = self._file_contents.get(file_path, {})
+        reload_finished_callback = functools.partial(self._reloadJobFinished, nodes, previous_contents)
 
         # Store it so it won't get garbage collected. This is a memory leak, but just one partial per reload so
         # it's not much.
@@ -245,39 +287,71 @@ class Scene:
             job.finished.connect(on_done)
         job.start()
 
-    def _reloadJobFinished(self, replaced_nodes: [SceneNode], job: ReadMeshJob) -> None:
+    def _reloadJobFinished(self, replaced_nodes: List[SceneNode], previous_contents: Dict[_MeshKey, List[Matrix]], job: ReadMeshJob) -> None:
         """Triggered when reloading has finished.
 
-        This then puts the resulting mesh data in the nodes.
+        This then puts the resulting mesh data in the nodes, and looks for what is new in the file.
         Objects in the scene that are not in the reloaded file will be kept. (same as in the ReloadAll action)
+        :param replaced_nodes: The nodes in the scene that came from this file.
+        :param previous_contents: What was in the file before. Will be updated to what is in the file now.
         """
-        renamed_nodes = {}  # type: Dict[str, int]
+        if not job.getResult():
+            return  # Reading failed.
+        mesh_nodes = self._getMeshNodes(job.getResult())
 
-        for node in job.getResult():
-            mesh_data = node.getMeshData()
-            if not mesh_data:
-                Logger.log("w", "Could not find a mesh in reloaded node.")
+        reloaded_nodes = []  # type: List[Tuple[SceneNode, SceneNode]]  # Nodes in the scene with their counterpart in the file.
+        for replaced_node in replaced_nodes:
+            mesh_id = replaced_node.getMeshData().getMeshId()
+            transformation = replaced_node.getLocalTransformation()
+            matching_nodes = mesh_nodes.get((mesh_id, False), [])
+            previous_transformations = []  # type: List[Matrix]
+            if mesh_id is None:  # Not all file types have IDs. Without those we can't tell the parts of a group apart.
+                matching_nodes = matching_nodes[-1:]
+            elif transformation in previous_contents.get((mesh_id, True), []) or (mesh_id, False) not in previous_contents:
+                if (mesh_id, True) in mesh_nodes:
+                    matching_nodes = mesh_nodes[(mesh_id, True)]
+                    previous_transformations = previous_contents.get((mesh_id, True), [])
+            if not matching_nodes:
                 continue
 
-            # Solves issues with object naming
-            node_name = node.getName()
-            if not node_name:
-                node_name = os.path.basename(mesh_data.getFileName())
-            if node_name in renamed_nodes:  # objects may get renamed by Cura.UI.ObjectsModel._renameNodes() when loaded
-                renamed_nodes[node_name] += 1
-                node_name = f"{node.getName()}({renamed_nodes[node.getName()]})"
-            else:
-                renamed_nodes[node.getName()] = 0
+            # Parts of a group must keep fitting together, so they have to move along with changes in the file. Except
+            # if the user moved a part: Then it's not in the same place as in the file any more.
+            matching_node = matching_nodes[0]
+            if transformation in previous_transformations:
+                index = previous_transformations.index(transformation)
+                if index < len(matching_nodes):
+                    matching_node = matching_nodes[index]
+                    replaced_node.setTransformation(matching_node.getLocalTransformation())
+            replaced_node.setMeshData(matching_node.getMeshData())
+            reloaded_nodes.append((replaced_node, matching_node))
 
-            # Find the matching scene node to replace
-            mesh_replaced = False
-            for replaced_node in replaced_nodes:
-                mesh_id = replaced_node.getMeshData().getMeshId()
-                if mesh_id is None or mesh_id == mesh_data.getMeshId():
-                    replaced_node.setMeshData(mesh_data)
-                    mesh_replaced = True
+        # Look for what wasn't in the file before. What was there but isn't in the scene now, was removed by the user.
+        new_nodes = []  # type: List[SceneNode]
+        for (mesh_id, is_part), nodes in mesh_nodes.items():
+            if mesh_id is not None and previous_contents:
+                known_count = len(previous_contents.get((mesh_id, True), []))
+                if not is_part:
+                    known_count += len(previous_contents.get((mesh_id, False), []))
+                new_nodes.extend(nodes[known_count:])
 
-            if not mesh_replaced:
-                # Current node is a new one in the file, or it's ID has changed
-                # TODO: Load this mesh into the scene.
-                Logger.log("w", f"Could not find matching node for object '{node_name}' in the scene.")
+        new_models = []  # type: List[Tuple[SceneNode, Optional[SceneNode]]]
+        for node in job.getResult():
+            parts = [part for part in [node] + node.getAllChildren() if part.getMeshData()]
+            new_parts = [part for part in parts if part in new_nodes]
+            if new_parts and len(new_parts) == len(parts):
+                new_models.append((node, None))
+                continue
+            for part in new_parts:  # Only some parts are new, so these belong in the groups that have the other parts.
+                groups = []  # type: List[SceneNode]
+                for replaced_node, matching_node in reloaded_nodes:
+                    group = replaced_node.getParent()
+                    if matching_node.getParent() == part.getParent() and group and group.callDecoration("isGroup") and group not in groups:
+                        groups.append(group)
+                new_models.extend((deepcopy(part), group) for group in groups)
+
+        # Change this in place. If the user reloads again before this one is finished, that has the same previous contents.
+        previous_contents.clear()
+        previous_contents.update(self._getTransformations(mesh_nodes))
+
+        if new_models:
+            self.newModelsLoaded.emit(new_models, job.getFileName())

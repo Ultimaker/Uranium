@@ -7,7 +7,7 @@ from PyQt6.QtCore import QObject, QUrl  # For typing.
 from UM.Logger import Logger
 from UM.Math.Matrix import Matrix
 from UM.Math.Vector import Vector
-from UM.FileHandler.FileHandler import FileHandler
+from UM.FileHandler.FileHandler import FileHandler, resolveAnySymlink
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from UM.Qt.QtApplication import QtApplication
@@ -54,6 +54,9 @@ class MeshFileHandler(FileHandler):
                                 m.translate(-extents.center)
                                 node.setMeshData(node.getMeshData().getTransformed(m))
                                 node.translate(extents.center)
+
+                # The reader already did this, but centering the meshes changed their positions.
+                self._application.getController().getScene().setFileContents(resolveAnySymlink(file_name), results)
                 return results
 
         except OSError as e:
