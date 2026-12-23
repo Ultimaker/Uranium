@@ -199,6 +199,19 @@ PreferencesPage
                 {
                     return;
                 }
+                if (base.currentItem.id === undefined)
+                {
+                    // Not all models have IDs, so we can't find the item back here. The page has to select the correct
+                    // index by itself. If the item got renamed the index may still be the same, so set it again to make
+                    // sure that the current item gets updated.
+                    const currentIndex = objectList.currentIndex;
+                    if (objectList.model.getItem(currentIndex).name != base.currentItem.name)
+                    {
+                        objectList.currentIndex = -1;
+                        objectList.currentIndex = currentIndex;
+                    }
+                    return;
+                }
                 for (var i = 0; i < objectList.model.count; ++i)
                 {
                     if (objectList.model.getItem(i).id == base.currentItem.id)
