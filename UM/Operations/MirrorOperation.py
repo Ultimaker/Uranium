@@ -2,6 +2,7 @@
 # Uranium is released under the terms of the LGPLv3 or higher.
 
 from . import Operation
+from UM.Operations.GroupedOperation import GroupedOperation
 from UM.Scene.SceneNode import SceneNode
 
 
@@ -66,8 +67,10 @@ class MirrorOperation(Operation.Operation):
         if other._node != self._node: #Must be on the same scene node.
             return False
 
-        op = MirrorOperation(self._node, self._mirror) #Use the entire new transformation.
-        op._old_transformation = other._old_transformation #But store the old transformation from the other one.
+        # Each reflection must reverse the winding on both undo and redo.
+        op = GroupedOperation()
+        op.addOperation(other)
+        op.addOperation(self)
         return op
 
     def __repr__(self):

@@ -822,7 +822,10 @@ class SceneNode:
         for child in self._children:
             child.invertNormals()
         if self._mesh_data:
-            self._mesh_data.invertNormals()
+            # Duplicated nodes can share a mesh. Reverse the winding only on this node.
+            mesh = self._mesh_data.set()
+            mesh.invertNormals()
+            self.setMeshData(mesh)
 
     def _transformChanged(self) -> None:
         self._updateTransformation()
