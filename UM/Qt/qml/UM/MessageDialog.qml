@@ -91,6 +91,12 @@ Dialog
         }
     }
 
+    UM.I18nCatalog
+    {
+        id: catalog
+        name: "uranium"
+    }
+
     ListModel
     {
         id: buttonsModel
