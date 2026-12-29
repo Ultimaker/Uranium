@@ -1,10 +1,14 @@
 # Copyright (c) 2021 Ultimaker B.V.
 # Uranium is released under the terms of the LGPLv3 or higher.
 
+from typing import Optional, Union
+
 from . import Operation
 
 from UM.Operations.GravityOperation import GravityOperation
+from UM.Mesh.MeshData import transformVertices
 from UM.Scene.SceneNode import SceneNode
+from UM.Math.Matrix import Matrix
 from UM.Math.Vector import Vector
 from UM.Math.Quaternion import Quaternion
 
@@ -12,7 +16,6 @@ from UM.Signal import Signal
 
 import math
 import time
-import numpy
 
 
 class LayFlatOperation(Operation.Operation):
@@ -21,12 +24,11 @@ class LayFlatOperation(Operation.Operation):
     progress = Signal()
     """Signal that indicates that the progress meter has changed."""
 
-    def __init__(self, node, orientation = None):
+    def __init__(self, node: SceneNode, orientation: Optional[Quaternion] = None) -> None:
         """Creates the operation.
 
         An optional orientation may be added if the answer of this lay flat
-        operation is already known. This may occur if two lay flat operations
-        are combined.
+        operation is already known.
 
         :param node: The scene node to apply the operation on.
         :param orientation: A pre-calculated result orientation.
@@ -38,15 +40,11 @@ class LayFlatOperation(Operation.Operation):
         self._progress_emit_time = None #Time when the progress signal was most recently emitted.
         self._progress = 0 #Current progress. Expressed in number of vertices it has processed (ranging from 0 to n).
 
-        self._old_orientation = node.getOrientation() #Orientation before laying it flat.
-        if orientation:
-            self._new_orientation = orientation #Orientation after laying it flat.
-        else:
-            self._new_orientation = self._old_orientation
+        self._old_transformation = node.getLocalTransformation()
+        self._new_transformation: Optional[Matrix] = None
+        self._orientation = orientation
 
-        self._gravity_operation = None
-
-    def process(self):
+    def process(self) -> None:
         """Computes some orientation to hopefully lay the object flat.
 
         No promises! This algorithm finds the lowest three vertices and lays
@@ -59,6 +57,8 @@ class LayFlatOperation(Operation.Operation):
         #Transform mesh first to get the current positions of the vertices.
         transformed_vertices = self._node.getMeshDataTransformedVertices()
 
+        if transformed_vertices is None or len(transformed_vertices) == 0:
+            return
         min_y_vertex = transformed_vertices[transformed_vertices.argmin(0)[1]]
         dot_min = 1.0 #Minimum y-component of direction vector.
         dot_v = None
@@ -79,14 +79,10 @@ class LayFlatOperation(Operation.Operation):
             self._emitProgress(len(transformed_vertices))
             return
 
-        #Rotate the mesh such that the second-lowest vertex is just as low as the lowest vertex.
-        rad = math.atan2(dot_v[2], dot_v[0])
-        self._node.rotate(Quaternion.fromAngleAxis(rad, Vector.Unit_Y), SceneNode.TransformSpace.Parent)
-        rad = -math.asin(dot_min)
-        self._node.rotate(Quaternion.fromAngleAxis(rad, Vector.Unit_Z), SceneNode.TransformSpace.Parent)
-
-        #Apply the transformation so we get new vertex coordinates.
-        transformed_vertices = self._node.getMeshDataTransformedVertices()
+        # Align the lowest edge with X for the second pass without moving the scene node.
+        yaw = Quaternion.fromAngleAxis(math.atan2(dot_v[2], dot_v[0]), Vector.Unit_Y)
+        alignment = Quaternion.fromAngleAxis(-math.asin(dot_min), Vector.Unit_Z) * yaw
+        transformed_vertices = transformVertices(transformed_vertices - min_y_vertex, alignment.toMatrix())
 
         min_y_vertex = transformed_vertices[transformed_vertices.argmin(0)[1]]
         dot_min = 1.0
@@ -105,7 +101,6 @@ class LayFlatOperation(Operation.Operation):
             self._emitProgress(1)
 
         if dot_v is None: #Couldn't find any vertex further than 5mm from the lowest vertex.
-            self._node.setOrientation(self._old_orientation)
             return
 
         #Rotate the mesh such that the second-lowest vertex gets the same height as the lowest vertex.
@@ -113,9 +108,23 @@ class LayFlatOperation(Operation.Operation):
             rad = -math.asin(dot_min)
         else:
             rad = math.asin(dot_min)
-        self._node.rotate(Quaternion.fromAngleAxis(rad, Vector.Unit_X), SceneNode.TransformSpace.Parent)
+        alignment = Quaternion.fromAngleAxis(rad, Vector.Unit_X) * alignment
 
-        self._new_orientation = self._node.getOrientation() #Save the resulting orientation.
+        # Recover the supporting plane's normal before alignment so the search's yaw is never applied.
+        normal = alignment.getInverse().rotate(Vector.Unit_Y)
+        tilt = Quaternion.rotationTo(normal, Vector.Unit_Y)
+        if tilt == Quaternion() or not self._node.isEnabled():
+            return
+
+        # Apply the world-space tilt about the node's own pivot, even inside a rotated group.
+        transformation = self._node.getWorldTransformation()
+        transformation.preMultiply(tilt.toMatrix())
+        parent = self._node.getParent()
+        if parent is not None:
+            transformation.preMultiply(parent.getWorldTransformation().getInverse())
+        transformation.setTranslation(self._node.getPosition())
+        self._node.setTransformation(transformation)
+        self._dropToBuildPlate()
 
     def _emitProgress(self, progress):
         """Increments the progress.
@@ -135,23 +144,26 @@ class LayFlatOperation(Operation.Operation):
             self.progress.emit(self._progress)
             self._progress = 0
 
-    def undo(self):
+    def _dropToBuildPlate(self) -> None:
+        GravityOperation(self._node).redo()
+        self._new_transformation = self._node.getLocalTransformation()
+
+    def undo(self) -> None:
         """Undoes this lay flat operation."""
 
-        self._node.setOrientation(self._old_orientation) #Restore saved orientation.
-        if self._gravity_operation is not None:
-            self._gravity_operation.undo()
+        self._node.setTransformation(self._old_transformation)
 
-    def redo(self):
+    def redo(self) -> None:
         """Re-does this lay flat operation."""
 
-        if self._new_orientation: #Only if the orientation was finished calculating.
-            self._node.setOrientation(self._new_orientation)
-            if self._gravity_operation is None:
-                self._gravity_operation = GravityOperation(self._node)
-            self._gravity_operation.redo()
+        if self._new_transformation is not None:
+            self._node.setTransformation(self._new_transformation)
+        else:
+            if self._orientation is not None:
+                self._node.setOrientation(self._orientation)
+            self._dropToBuildPlate()
 
-    def mergeWith(self, other):
+    def mergeWith(self, other: Operation.Operation) -> Union[bool, "LayFlatOperation"]:
         """Merge this lay flat operation with another lay flat operation.
 
         If multiple lay flat operations are executed in sequence, the user needs
@@ -171,11 +183,12 @@ class LayFlatOperation(Operation.Operation):
         if other._node != self._node: #Must be on the same node.
             return False
 
-        if other._new_orientation is None or self._new_orientation is None: #Both must have been valid operations (completed computation).
+        if other._new_transformation is None or self._new_transformation is None:
             return False
 
-        op = LayFlatOperation(self._node, self._new_orientation) #Use the same new orientation as this one.
-        op._old_orientation = other._old_orientation #But use the old orientation of the other one.
+        op = LayFlatOperation(self._node)
+        op._old_transformation = other._old_transformation
+        op._new_transformation = self._new_transformation
         return op
 
     def __repr__(self):
