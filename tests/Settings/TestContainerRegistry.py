@@ -393,6 +393,19 @@ def test_loadAllMetada(container_registry):
     assert container_registry.isLoaded(instances[0].get("id"))
 
 
+@pytest.mark.parametrize("database_exists", [False, True])
+def test_loadAllMetadataWithoutCache(container_registry, tmp_path, monkeypatch, database_exists):
+    # A missing parent or a directory in place of the database prevents SQLite from opening it.
+    cache_path = tmp_path / "cache"
+    if database_exists:
+        (cache_path / "containers.db").mkdir(parents = True)
+    monkeypatch.setattr(Resources, "getCacheStoragePath", lambda: str(cache_path))
+
+    container_registry.loadAllMetadata()
+
+    assert container_registry.metadata["metadata_instance"]["author"] == "Ultimaker"
+
+
 @pytest.fixture
 def sql_queries():
     return SQLQueryFactory(table = "test_table",
