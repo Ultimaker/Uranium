@@ -105,6 +105,9 @@ class RenderPass:
             self._gl.glColorMask(self._gl.GL_TRUE, self._gl.GL_TRUE,self._gl.GL_TRUE, self._gl.GL_TRUE)
             self._gl.glDepthMask(self._gl.GL_TRUE)
 
+            # Qt Quick can leave its scissor test on, which would limit the clear and all drawing to a part of the FBO.
+            self._gl.glDisable(self._gl.GL_SCISSOR_TEST)
+
             self._gl.glClear(self._gl.GL_COLOR_BUFFER_BIT | self._gl.GL_DEPTH_BUFFER_BIT)
 
     def release(self) -> None:
