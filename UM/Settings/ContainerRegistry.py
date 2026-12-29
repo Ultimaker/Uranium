@@ -359,8 +359,7 @@ class ContainerRegistry(ContainerRegistryInterface):
 
         return container_id in self._containers
 
-    def _createDatabaseFile(self, db_path: str) -> db.Connection:
-        connection = db.Connection(db_path)
+    def _initializeDatabase(self, connection: db.Connection) -> None:
         cursor = connection.cursor()
         cursor.executescript("""
             CREATE TABLE containers(
@@ -375,17 +374,24 @@ class ContainerRegistry(ContainerRegistryInterface):
         for handler in self._database_handlers.values():
             handler.setupTable(cursor)
 
-        return connection
-
     def _getDatabaseConnection(self) -> db.Connection:
         if self._db_connection is not None:
             return self._db_connection
         db_path = os.path.join(Resources.getCacheStoragePath(), "containers.db")
-        if not os.path.exists(db_path):
-            self._db_connection = self._createDatabaseFile(db_path)
-            return self._db_connection
-        self._db_connection = db.Connection(db_path)
-        return self._db_connection
+        needs_schema = not os.path.exists(db_path)
+        try:
+            connection = db.Connection(db_path)
+        except db.OperationalError as e:
+            if e.sqlite_errorcode != db.SQLITE_CANTOPEN:
+                raise
+            Logger.warning(f"Could not open metadata cache {db_path}: {e}. Using an in-memory database for this session.")
+            connection = db.Connection(":memory:")
+            needs_schema = True
+
+        if needs_schema:
+            self._initializeDatabase(connection)
+        self._db_connection = connection
+        return connection
 
     def _getProfileType(self, container_id: str, db_cursor: db.Cursor) -> Optional[str]:
         try:
