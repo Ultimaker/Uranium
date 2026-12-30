@@ -139,6 +139,7 @@ class MainWindow(QQuickWindow):
 
         self._render_request_item = None  # type: Optional[_RenderRequestItem]
         self.sceneGraphInitialized.connect(self._onSceneGraphInitialized)
+        self.screenChanged.connect(self._onScreenChanged)
 
     # This event is triggered before hideEvent(self, event) event and might prevent window closing if
     # does not pass the check, for example if USB printer is printing
@@ -194,7 +195,7 @@ class MainWindow(QQuickWindow):
     def setViewportRect(self, rect):
         if rect != self._viewport_rect:
             self._viewport_rect = rect
-            self._updateViewportGeometry(self.width() * self.devicePixelRatio(), self.height() * self.devicePixelRatio())
+            self._updateViewportGeometry()
             self.viewportRectChanged.emit()
 
     viewportRectChanged = pyqtSignal()
@@ -290,11 +291,7 @@ class MainWindow(QQuickWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-
-        win_w = event.size().width() * self.devicePixelRatio()
-        win_h = event.size().height() * self.devicePixelRatio()
-
-        self._updateViewportGeometry(win_w, win_h)
+        self._updateViewportGeometry()
 
         QMetaObject.invokeMethod(self, "_onWindowGeometryChanged", Qt.ConnectionType.QueuedConnection)
 
@@ -360,7 +357,15 @@ class MainWindow(QQuickWindow):
         if self.windowState() in (Qt.WindowState.WindowNoState, Qt.WindowState.WindowMaximized):
             self._preferences.setValue("general/window_state", self.windowState().value)
 
-    def _updateViewportGeometry(self, width: int, height: int) -> None:
+    def _onScreenChanged(self) -> None:
+        # Moving between Retina and non-Retina displays can change the pixel ratio without a resize.
+        self._updateViewportGeometry()
+        self._onSceneChanged()  # Resized render passes need a new frame.
+
+    def _updateViewportGeometry(self) -> None:
+        pixel_ratio = self.devicePixelRatio()
+        width = self.width() * pixel_ratio
+        height = self.height() * pixel_ratio
         view_width = round(width * self._viewport_rect.width())
         view_height = round(height * self._viewport_rect.height())
 
