@@ -26,7 +26,11 @@ class _RenderRequestItem(QQuickItem):
     when no QML items are dirty. By participating in the scene graph with ItemHasContents
     set, calling update() on this item properly marks the scene as dirty, guaranteeing
     a render frame will be produced and beforeRenderPassRecording will fire.
+
+    It also reports changes of the window's device pixel ratio, since QWindow has no signal for those.
     """
+
+    devicePixelRatioChanged = pyqtSignal()
 
     def __init__(self, parent = None):
         super().__init__(parent)
@@ -36,6 +40,11 @@ class _RenderRequestItem(QQuickItem):
 
     def updatePaintNode(self, old_node, update_data):
         return old_node  # No visual content; exists only to drive the render cycle.
+
+    def itemChange(self, change, value):
+        super().itemChange(change, value)
+        if change == QQuickItem.ItemChange.ItemDevicePixelRatioHasChanged:
+            self.devicePixelRatioChanged.emit()
 
 
 @signalemitter
@@ -194,7 +203,7 @@ class MainWindow(QQuickWindow):
     def setViewportRect(self, rect):
         if rect != self._viewport_rect:
             self._viewport_rect = rect
-            self._updateViewportGeometry(self.width() * self.devicePixelRatio(), self.height() * self.devicePixelRatio())
+            self._updateViewportGeometry()
             self.viewportRectChanged.emit()
 
     viewportRectChanged = pyqtSignal()
@@ -290,11 +299,7 @@ class MainWindow(QQuickWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-
-        win_w = event.size().width() * self.devicePixelRatio()
-        win_h = event.size().height() * self.devicePixelRatio()
-
-        self._updateViewportGeometry(win_w, win_h)
+        self._updateViewportGeometry()
 
         QMetaObject.invokeMethod(self, "_onWindowGeometryChanged", Qt.ConnectionType.QueuedConnection)
 
@@ -330,6 +335,8 @@ class MainWindow(QQuickWindow):
     def _onSceneGraphInitialized(self) -> None:
         if self._render_request_item is None:
             self._render_request_item = _RenderRequestItem(self.contentItem())
+            self._render_request_item.devicePixelRatioChanged.connect(self._onDevicePixelRatioChanged)
+            self._updateViewportGeometry()  # The pixel ratio may have changed before the item could report it.
         if self._full_render_required:
             self._render_request_item.update()
 
@@ -360,7 +367,15 @@ class MainWindow(QQuickWindow):
         if self.windowState() in (Qt.WindowState.WindowNoState, Qt.WindowState.WindowMaximized):
             self._preferences.setValue("general/window_state", self.windowState().value)
 
-    def _updateViewportGeometry(self, width: int, height: int) -> None:
+    def _onDevicePixelRatioChanged(self) -> None:
+        # Moving between Retina and non-Retina displays can change the pixel ratio without a resize.
+        self._updateViewportGeometry()
+        self._onSceneChanged()  # Resized render passes need a new frame.
+
+    def _updateViewportGeometry(self) -> None:
+        pixel_ratio = self.devicePixelRatio()
+        width = self.width() * pixel_ratio
+        height = self.height() * pixel_ratio
         view_width = round(width * self._viewport_rect.width())
         view_height = round(height * self._viewport_rect.height())
 
