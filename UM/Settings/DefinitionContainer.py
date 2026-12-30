@@ -354,7 +354,7 @@ class DefinitionContainer(QObject, DefinitionContainerInterface, PluginObject):
             definition.deserialize(value)
             if category_parent:
                 # Forced category; these are then children of that category, instead of full categories on their own.
-                category_parent.children.append(definition)
+                category_parent._appendChild(definition)
             else:
                 self._definitions.append(definition)
             added_definitions.append(definition)
