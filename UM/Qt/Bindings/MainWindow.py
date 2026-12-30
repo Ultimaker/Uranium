@@ -26,7 +26,11 @@ class _RenderRequestItem(QQuickItem):
     when no QML items are dirty. By participating in the scene graph with ItemHasContents
     set, calling update() on this item properly marks the scene as dirty, guaranteeing
     a render frame will be produced and beforeRenderPassRecording will fire.
+
+    It also reports changes of the window's device pixel ratio, since QWindow has no signal for those.
     """
+
+    devicePixelRatioChanged = pyqtSignal()
 
     def __init__(self, parent = None):
         super().__init__(parent)
@@ -36,6 +40,11 @@ class _RenderRequestItem(QQuickItem):
 
     def updatePaintNode(self, old_node, update_data):
         return old_node  # No visual content; exists only to drive the render cycle.
+
+    def itemChange(self, change, value):
+        super().itemChange(change, value)
+        if change == QQuickItem.ItemChange.ItemDevicePixelRatioHasChanged:
+            self.devicePixelRatioChanged.emit()
 
 
 @signalemitter
@@ -139,7 +148,6 @@ class MainWindow(QQuickWindow):
 
         self._render_request_item = None  # type: Optional[_RenderRequestItem]
         self.sceneGraphInitialized.connect(self._onSceneGraphInitialized)
-        self.screenChanged.connect(self._onScreenChanged)
 
     # This event is triggered before hideEvent(self, event) event and might prevent window closing if
     # does not pass the check, for example if USB printer is printing
@@ -327,6 +335,8 @@ class MainWindow(QQuickWindow):
     def _onSceneGraphInitialized(self) -> None:
         if self._render_request_item is None:
             self._render_request_item = _RenderRequestItem(self.contentItem())
+            self._render_request_item.devicePixelRatioChanged.connect(self._onDevicePixelRatioChanged)
+            self._updateViewportGeometry()  # The pixel ratio may have changed before the item could report it.
         if self._full_render_required:
             self._render_request_item.update()
 
@@ -357,7 +367,7 @@ class MainWindow(QQuickWindow):
         if self.windowState() in (Qt.WindowState.WindowNoState, Qt.WindowState.WindowMaximized):
             self._preferences.setValue("general/window_state", self.windowState().value)
 
-    def _onScreenChanged(self) -> None:
+    def _onDevicePixelRatioChanged(self) -> None:
         # Moving between Retina and non-Retina displays can change the pixel ratio without a resize.
         self._updateViewportGeometry()
         self._onSceneChanged()  # Resized render passes need a new frame.
