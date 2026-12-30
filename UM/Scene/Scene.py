@@ -179,9 +179,8 @@ class Scene:
         except EnvironmentError:  # Or it doesn't exist anymore, or we have no access anymore.
             return
 
-        # On Mac the reload file dialog would pop up for recently downloaded files, even if the file did not change
-        # prevent such unwanted updates by checking if the modified time is recent enough, otherwise don't show a popup
-        if Platform.isOSX() and time() - os.path.getmtime(file_path) > 10000:
+        # macOS also reports metadata changes. Only prompt for files modified in the last 10 seconds.
+        if Platform.isOSX() and time() - os.path.getmtime(file_path) > 10:
             return
 
         from UM.Scene.Iterator.DepthFirstIterator import DepthFirstIterator
