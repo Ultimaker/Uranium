@@ -229,6 +229,18 @@ class SettingDefinition:
 
         return self._children
 
+    def _appendChild(self, child: "SettingDefinition") -> None:
+        """Attach a deserialized plugin setting constructed with this definition as its parent."""
+        self._children.append(child)
+
+        # Every ancestor can have indexed the subtree before the plugin extended it.
+        ancestor: Optional[SettingDefinition] = self
+        while ancestor is not None:
+            ancestor.__descendants.clear()
+            ancestor._all_keys.clear()
+            CachedMemberFunctions.clearInstanceCache(ancestor)
+            ancestor = ancestor.parent
+
     @property
     def relations(self) -> List["SettingRelation"]:
         """A list of SettingRelation objects of this setting.

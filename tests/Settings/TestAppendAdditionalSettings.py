@@ -50,3 +50,27 @@ def test_AdditionalSettingContainer(upgrade_manager: VersionUpgradeManager):
 
     # other settings (from new categories) are added 'dry' to the container:
     assert "_clowns__realityperforator__7_8_9__zharbler" in definition_container.getAllKeys()
+
+
+def test_appendUpdatesCachedAncestorLookups():
+    container = DefinitionContainer("printer")
+    category = {"type": "category", "label": "Speed", "description": "Speed settings"}
+    setting = {"type": "float", "label": "Speed", "description": "Print speed"}
+    container.appendAdditionalSettingDefinitions({
+        "root": {**category, "children": {"speed": {**category, "children": {"original": setting}}}}
+    })
+    root = container.findDefinitions(key = "root")[0]
+    speed = root.getChild("speed")
+    assert container.getAllKeys() == {"root", "speed", "original"}
+    assert speed.getChild("group") is None
+    assert not root.isDescendant("nested")
+
+    container.appendAdditionalSettingDefinitions({
+        "speed": {"children": {"group": {**setting, "children": {"nested": setting}}}}
+    })
+
+    assert container.getAllKeys() == {"root", "speed", "original", "group", "nested"}
+    assert root.isDescendant("nested")
+    group = speed.getChild("group")
+    assert group.parent is speed
+    assert container.findDefinitions(key = "nested") == [group.getChild("nested")]
