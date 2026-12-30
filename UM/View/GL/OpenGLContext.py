@@ -148,7 +148,8 @@ class OpenGLContext:
 
                 cls.gl_window = QWindow()
                 cls.gl_window.setSurfaceType(QSurface.SurfaceType.OpenGLSurface)
-                cls.gl_window.showMinimized()
+                # Showing even a minimized window can leave a blank entry in the macOS Dock.
+                cls.gl_window.create()
 
                 cls.detect_ogl_context.makeCurrent(cls.gl_window)
 
