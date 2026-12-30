@@ -3,6 +3,7 @@ import pytest
 from UM.FastConfigParser import FastConfigParser
 from UM.Resources import Resources
 import configparser  # To compare with the real config parser.
+import io
 import os
 import random  # For the fuzz test. Seeded random so it's still deterministic.
 
@@ -94,6 +95,25 @@ class TestFastConfigParser:
             header_data = parser[header_key]
             for key in setting_pairs:
                 assert header_data[key] == setting_pairs[key]
+
+    @pytest.mark.parametrize("values", [
+        {"machine_end_gcode": "", "machine_start_gcode": ""},
+        {"extruders_enabled_count": "1", "machine_start_gcode": ""},
+        {"machine_end_gcode": "M104 S0\nM84", "machine_start_gcode": ""}
+    ])
+    def test_emptyLastValue(self, values):
+        """
+        An empty value at the end of a section must stay a value of its own.
+        """
+        writer = configparser.ConfigParser(interpolation = None)  # Instance containers are written with this too.
+        writer["metadata"] = values
+        writer["values"] = values
+        contents = io.StringIO()
+        writer.write(contents)
+
+        parser = FastConfigParser(contents.getvalue())
+        assert parser["metadata"] == values
+        assert parser["values"] == values
 
     @pytest.mark.parametrize("test_name, contents", fuzz_tests)
     def test_fuzz_configparser(self, test_name, contents):
