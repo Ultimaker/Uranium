@@ -131,7 +131,6 @@ class MainWindow(QQuickWindow):
         self.closing.connect(self.preClosing)
 
         Application.getInstance().setMainWindow(self)
-        self._fullscreen = False
 
         self._full_render_required = True
 
@@ -161,16 +160,14 @@ class MainWindow(QQuickWindow):
 
     @pyqtSlot()
     def toggleFullscreen(self):
-        if self._fullscreen:
+        if self.visibility() == QQuickWindow.Visibility.FullScreen:
             self.setVisibility(QQuickWindow.Visibility.Windowed)  # Switch back to windowed
         else:
             self.setVisibility(QQuickWindow.Visibility.FullScreen)  # Go to fullscreen
-        self._fullscreen = not self._fullscreen
 
     @pyqtSlot()
     def exitFullscreen(self):
         self.setVisibility(QQuickWindow.Visibility.Windowed)
-        self._fullscreen = False
 
     def getBackgroundColor(self):
         return self._background_color
