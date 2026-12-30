@@ -1,5 +1,8 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import pytest
+
+from UM.Mesh.MeshData import MeshData
 from UM.Scene.Camera import Camera
 from UM.Scene.Scene import Scene
 from UM.Scene.SceneNode import SceneNode
@@ -17,6 +20,22 @@ def test_ignoreSceneChanges():
     scene.setIgnoreSceneChanges(ignore_scene_changes=False)
     root.addChild(SceneNode())
     assert scene.sceneChanged.emit.call_count == 2
+
+
+@pytest.mark.parametrize("age_seconds, should_prompt", [(10, True), (11, False)])
+def test_macOSReloadPrompt(tmp_path, age_seconds, should_prompt):
+    model = tmp_path / "model.stl"
+    model.write_bytes(b"solid model\nendsolid model\n")
+    scene = Scene()
+    node = SceneNode()
+    node.setMeshData(MeshData(file_name = str(model)))
+    scene.getRoot().addChild(node)
+
+    with patch("UM.Scene.Scene.Platform.isOSX", return_value = True), \
+            patch("UM.Scene.Scene.time", return_value = model.stat().st_mtime + age_seconds), \
+            patch("UM.Scene.Scene.Message.show") as show:
+        scene._onFileChanged(str(model))
+        assert show.called == should_prompt
 
 
 def test_switchRoot():
