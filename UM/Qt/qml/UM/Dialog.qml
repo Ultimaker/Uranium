@@ -13,7 +13,8 @@ Window
     id: base
 
     modality: Qt.ApplicationModal
-    flags: (Qt.platform.os == "windows" ? Qt.Dialog : Qt.Window)  // <-- Ugly workaround for a bug in Windows, where the close-button doesn't show up unless we have a Dialog (but _not_ a Window).
+    // Qt.Dialog lets macOS move the panel to the active Space and keeps the close button visible on Windows.
+    flags: (Qt.platform.os == "windows" || Qt.platform.os == "osx" ? Qt.Dialog : Qt.Window)
         | Qt.CustomizeWindowHint | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
 
     minimumWidth: screenScaleFactor * 640;
