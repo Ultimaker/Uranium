@@ -1,4 +1,6 @@
 from typing import Callable, Optional, Union, TYPE_CHECKING
+
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, QTimer
 
 from UM.Logger import Logger
@@ -20,7 +22,8 @@ if TYPE_CHECKING:
 #  - download_progress_callback (optional): The callback function for handling download progress.
 #  - upload_progress_callback (optional): The callback function for handling upload progress.
 #  - timeout (optional): The timeout in seconds for this request. Must be a positive number if present.
-#  - reply: The QNetworkReply for this request. It will only present after this request gets processed.
+#  - reply: The QNetworkReply for this request. It will only present after this request gets processed, and until the
+#       network manager that issued it is deleted.
 #
 class HttpRequestData(QObject):
 
@@ -56,7 +59,7 @@ class HttpRequestData(QObject):
         self.download_progress_callback = download_progress_callback
         self.upload_progress_callback = upload_progress_callback
         self._timeout = timeout
-        self.reply = reply
+        self._reply = reply
 
         # For benchmarking. For calculating the time a request spent pending.
         self._create_time = time.time()
@@ -79,6 +82,17 @@ class HttpRequestData(QObject):
     @property
     def request_id(self) -> str:
         return self._request_id
+
+    @property
+    def reply(self) -> Optional["QNetworkReply"]:
+        # The network manager owns the reply. This object can outlive both, so don't hand out a deleted reply.
+        if self._reply is not None and sip.isdeleted(self._reply):
+            self._reply = None
+        return self._reply
+
+    @reply.setter
+    def reply(self, reply: Optional["QNetworkReply"]) -> None:
+        self._reply = reply
 
     @property
     def timeout(self) -> Optional[float]:
