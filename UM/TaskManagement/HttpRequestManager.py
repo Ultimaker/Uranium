@@ -4,7 +4,7 @@
 import json
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
 from threading import RLock
 from typing import Callable, cast, Dict, Set, Union, Optional, Any
 
@@ -53,7 +53,7 @@ from UM.TaskManagement.TaskManager import TaskManager
 #  - callback: This function will be invoked when a request finishes. (bound to QNetworkReply.finished signal)
 #        Its signature should be "def callback(QNetworkReply) -> None" or other compatible form.
 #
-#  - error_callback: This function will be invoked when a request fails. (bound to QNetworkReply.error signal)
+#  - error_callback: This function will be invoked when a request fails, times out or is cancelled.
 #        Its signature should be "def callback(QNetworkReply, QNetworkReply.NetworkError) -> None" or other compatible
 #        form.
 #
@@ -92,6 +92,8 @@ class HttpRequestManager(TaskManager):
         HttpRequestManager.__instance = self
 
         self._network_manager = QNetworkAccessManager(self)
+        # A manager owns its replies, including those still needed by queued callbacks.
+        self._manager_users: Counter[QNetworkAccessManager] = Counter()
         self._account_manager = None
         self._is_internet_reachable = True
 
@@ -364,9 +366,9 @@ class HttpRequestManager(TaskManager):
         # Issue the request and add the reply into the currently in-progress requests set
         reply = method(*args)
         request_data.reply = reply
+        self._manager_users[reply.manager()] += 1
 
         # Connect callback signals
-        reply.errorOccurred.connect(lambda err, rd = request_data: self._onRequestError(rd, err), type = Qt.ConnectionType.QueuedConnection)
         reply.finished.connect(lambda rd = request_data: self._onRequestFinished(rd), type = Qt.ConnectionType.QueuedConnection)
 
         # Only connect download/upload progress callbacks when necessary to reduce CPU usage.
@@ -384,10 +386,11 @@ class HttpRequestManager(TaskManager):
         if request_data.reply is not None:
             error_string = request_data.reply.errorString()
 
-        if error == QNetworkReply.NetworkError.UnknownNetworkError or QNetworkReply.NetworkError.HostNotFoundError:
-            self._setInternetReachable(False)
-            # manager seems not always able to recover from a total loss of network access, so re-create it
-            self._network_manager = QNetworkAccessManager(self)
+        if error in (QNetworkReply.NetworkError.UnknownNetworkError, QNetworkReply.NetworkError.HostNotFoundError):
+            # Recreate the manager after network loss, but only once for concurrent failures.
+            if request_data.reply is not None and request_data.reply.manager() is self._network_manager:
+                self._network_manager = QNetworkAccessManager(self)
+                self._setInternetReachable(False)
 
         # Use peek() to retrieve the reply's body instead of readAll(), because readAll consumes the content
         reply_body = request_data.reply.peek(request_data.reply.bytesAvailable())  # unlike readAll(), peek doesn't consume the content
@@ -410,29 +413,17 @@ class HttpRequestManager(TaskManager):
                     request_data.setDone()
                     self._requests_in_progress.remove(request_data)
 
-        # Schedule the error callback if there is one
-        if request_data.error_callback is not None:
-            self.callLater(0, request_data.error_callback, request_data.reply, error)
-
-        # Continue to process the next request
+        self.callLater(0, self._deliverReply, request_data, error)
         self._processNextRequestsInQueue()
 
     def _onRequestFinished(self, request_data: "HttpRequestData") -> None:
-        # See https://doc.qt.io/archives/qt-5.10/qnetworkreply.html#abort
-        # Calling QNetworkReply.abort() will also trigger finished(), so we need to know if a request was finished or
-        # aborted. This can be done by checking if the error is QNetworkReply.OperationCanceledError. If a request was
-        # aborted due to timeout, the request's HttpRequestData.is_aborted_due_to_timeout will be set to True.
-        #
-        # We do nothing if the request was aborted or and error was detected because an error callback will also
-        # be triggered by Qt.
+        # Handle errors here too. An error callback or manager deletion can destroy the
+        # reply before a separately queued finished handler gets to read it.
         reply = request_data.reply
         if reply is not None:
-            reply_error = reply.error()  # error() must only be called once
+            reply_error = reply.error()
             if reply_error != QNetworkReply.NetworkError.NoError:
-                if reply_error == QNetworkReply.NetworkError.OperationCanceledError:
-                    Logger.log("d", "%s was aborted, do nothing", request_data)
-
-                # stop processing for any kind of error
+                self._onRequestError(request_data, reply_error)
                 return
 
         # No error? Internet is reachable
@@ -454,10 +445,6 @@ class HttpRequestManager(TaskManager):
             else:
                 # Disconnect callback signals
                 if reply is not None:
-                    # Even after the request was successfully finished, an error may still be emitted if
-                    # the network connection is lost seconds later. Bug in Qt? Fixes CURA-7349
-                    reply.errorOccurred.disconnect()
-
                     if request_data.download_progress_callback is not None:
                         reply.downloadProgress.disconnect(request_data.onDownloadProgressCallback)
                     if request_data.upload_progress_callback is not None:
@@ -466,12 +453,28 @@ class HttpRequestManager(TaskManager):
                 request_data.setDone()
                 self._requests_in_progress.remove(request_data)
 
-        # Schedule the callback if there is one
-        if request_data.callback is not None:
-            self.callLater(0, request_data.callback, reply)
-
-        # Continue to process the next request
+        self.callLater(0, self._deliverReply, request_data)
         self._processNextRequestsInQueue()
+
+    def _deliverReply(self, request_data: HttpRequestData, error: Optional[QNetworkReply.NetworkError] = None) -> None:
+        reply = request_data.reply
+        if reply is None:
+            return
+
+        manager = reply.manager()
+        try:
+            if error is not None:
+                if request_data.error_callback is not None:
+                    request_data.error_callback(reply, error)
+            elif request_data.callback is not None:
+                request_data.callback(reply)
+        finally:
+            # A callback can itself process events, so wait until the last one returns.
+            self._manager_users[manager] -= 1
+            if not self._manager_users[manager]:
+                del self._manager_users[manager]
+                if manager is not self._network_manager:
+                    manager.deleteLater()
 
     def _setInternetReachable(self, reachable: bool):
         if reachable != self._is_internet_reachable:

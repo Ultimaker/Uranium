@@ -2,10 +2,55 @@ import time
 from unittest import mock
 
 import pytest
-from PyQt6.QtCore import QCoreApplication
-from PyQt6.QtNetwork import QNetworkReply
+from PyQt6 import sip
+from PyQt6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer
+from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply
 
 from UM.TaskManagement.HttpRequestManager import HttpRequestManager
+from UM.TaskManagement.HttpRequestScope import HttpRequestScope
+
+
+@pytest.fixture(scope = "session")
+def qt_application():
+    # Destroying the application between tests also destroys shared Qt objects.
+    return QCoreApplication.instance() or QCoreApplication([])
+
+
+@pytest.mark.parametrize("url, expected_error, reachable", [
+    ("unsupported://local", QNetworkReply.NetworkError.ProtocolUnknownError, True),
+    ("http://", QNetworkReply.NetworkError.HostNotFoundError, False),
+])
+def test_repeatedRequestErrors(monkeypatch, qt_application, url, expected_error, reachable):
+    monkeypatch.setattr(HttpRequestManager, "_HttpRequestManager__instance", None)
+    manager = HttpRequestManager()
+    loop = QEventLoop()
+
+    def onError(reply, error):
+        # A callback can run a nested event loop while another request finishes.
+        qt_application.sendPostedEvents(manager, manager.event_type)
+        if not sip.isdeleted(previous):
+            qt_application.sendPostedEvents(previous, QEvent.Type.DeferredDelete)
+        errors.append((reply.error() if not sip.isdeleted(reply) else None, error))
+        if len(errors) == 2:
+            loop.quit()
+
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    for _ in range(3):
+        errors = []
+        previous = manager.findChild(QNetworkAccessManager)
+        for _ in range(2):
+            manager.get(url, scope = HttpRequestScope(), error_callback = onError)
+        timer.start(5000)
+        loop.exec()
+        timer.stop()
+        if not sip.isdeleted(previous):
+            qt_application.sendPostedEvents(previous, QEvent.Type.DeferredDelete)
+        assert errors == [(expected_error, expected_error)] * 2
+        assert sip.isdeleted(previous) is not reachable
+        assert manager.isInternetReachable is reachable
+        assert len(manager.findChildren(QNetworkAccessManager)) == 1
 
 
 #
