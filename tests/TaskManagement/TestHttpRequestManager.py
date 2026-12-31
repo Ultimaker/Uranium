@@ -40,8 +40,7 @@ def test_repeatedRequestErrors(monkeypatch, qt_application, url, expected_error,
     for _ in range(3):
         errors = []
         previous = manager.findChild(QNetworkAccessManager)
-        for _ in range(2):
-            manager.get(url, scope = HttpRequestScope(), error_callback = onError)
+        requests = [manager.get(url, scope = HttpRequestScope(), error_callback = onError) for _ in range(2)]
         timer.start(5000)
         loop.exec()
         timer.stop()
@@ -49,6 +48,8 @@ def test_repeatedRequestErrors(monkeypatch, qt_application, url, expected_error,
             qt_application.sendPostedEvents(previous, QEvent.Type.DeferredDelete)
         assert errors == [(expected_error, expected_error)] * 2
         assert sip.isdeleted(previous) is not reachable
+        # Callers can keep the request, so it must not hand out a reply that was deleted along with its manager.
+        assert [request.reply is None for request in requests] == [not reachable] * 2
         assert manager.isInternetReachable is reachable
         assert len(manager.findChildren(QNetworkAccessManager)) == 1
 
