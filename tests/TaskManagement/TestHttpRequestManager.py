@@ -54,6 +54,19 @@ def test_repeatedRequestErrors(monkeypatch, qt_application, url, expected_error,
         assert len(manager.findChildren(QNetworkAccessManager)) == 1
 
 
+def test_abortBeforeStart(monkeypatch, qt_application):
+    monkeypatch.setattr(HttpRequestManager, "_HttpRequestManager__instance", None)
+    manager = HttpRequestManager()
+    errors = []
+    request = manager.get("unsupported://local", scope = HttpRequestScope(),
+                          error_callback = lambda reply, error: errors.append(error))
+    qt_application.sendPostedEvents(manager, manager.event_type)  # Issue the request, but don't let Qt start it yet.
+    manager.abortRequest(request)
+    for _ in range(10):  # Qt finishes the request for the abort, and again when it tries to start it.
+        qt_application.processEvents()
+    assert errors == [QNetworkReply.NetworkError.OperationCanceledError]
+
+
 #
 # Test a GET request and it should succeed.
 #

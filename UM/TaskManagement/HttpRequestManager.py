@@ -417,6 +417,11 @@ class HttpRequestManager(TaskManager):
         self._processNextRequestsInQueue()
 
     def _onRequestFinished(self, request_data: "HttpRequestData") -> None:
+        with self._request_lock:
+            # Complete each request only once. Qt finishes some requests again if they are aborted before they start.
+            if request_data not in self._requests_in_progress:
+                return
+
         # Handle errors here too. An error callback or manager deletion can destroy the
         # reply before a separately queued finished handler gets to read it.
         reply = request_data.reply
